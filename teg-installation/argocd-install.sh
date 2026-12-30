@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # Install Argo CD into the current kubectl context, then log the argocd CLI in.
 # Run this first, then ./teg-gitops-install.sh to deploy Tetrate Enterprise Gateway (TEG)
-# through Argo CD. Same script as installation/argocd-install.sh; skip it if Argo CD is already installed.
+# through Argo CD. Skip it if Argo CD is already installed.
 #
 # Usage:
 #   ./argocd-install.sh                      # install + port-forward + CLI login
-#   GITHUB_PAT=<token> ./argocd-install.sh   # also register the private Git repo
+#   GITHUB_PAT=<token> ./argocd-install.sh   # also register REPO_URL with credentials (only needed if it is private)
 #
 # Overridable settings (environment variables):
 #   ARGOCD_VERSION    Argo CD release to install        (default v3.6.7)
 #   ARGOCD_NAMESPACE  namespace for Argo CD             (default argocd)
 #   ARGOCD_PORT       local port for the UI/API forward (default 8080)
 #   ARGOCD_EXPOSE     portforward | loadbalancer        (default portforward)
-#   REPO_URL          Git repo Argo CD reads from       (default the envoy-gateway repo)
+#   REPO_URL          Git repo Argo CD reads from       (default the teg-labs repo)
 #   GITHUB_USER       Git username for REPO_URL         (default imnizam)
 #   GITHUB_PAT        GitHub personal access token; repo is registered only if set
 #
@@ -24,7 +24,7 @@ ARGOCD_VERSION="${ARGOCD_VERSION:-v3.6.7}"
 ARGOCD_NAMESPACE="${ARGOCD_NAMESPACE:-argocd}"
 ARGOCD_PORT="${ARGOCD_PORT:-8080}"
 ARGOCD_EXPOSE="${ARGOCD_EXPOSE:-portforward}"
-REPO_URL="${REPO_URL:-https://github.com/imnizam/envoy-gateway.git}"
+REPO_URL="${REPO_URL:-https://github.com/imnizam/teg-labs.git}"
 GITHUB_USER="${GITHUB_USER:-imnizam}"
 GITHUB_PAT="${GITHUB_PAT:-}"
 

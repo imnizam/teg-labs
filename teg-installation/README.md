@@ -1,7 +1,7 @@
 # Tetrate Enterprise Gateway (TEG) installation
 
 This folder has everything you need to install Tetrate Enterprise Gateway for Envoy (TEG) on a Kubernetes cluster.
-It mirrors [`../installation`](../installation), which installs open-source Envoy Gateway.
+It lives in [github.com/imnizam/teg-labs](https://github.com/imnizam/teg-labs), which is also the Git repo Argo CD reads from.
 Both install methods use the TEG Helm chart vendored in
 [`charts/teg-envoy-gateway-helm`](charts/teg-envoy-gateway-helm), with the same settings.
 To see the vendored version, run `grep '^version:' charts/teg-envoy-gateway-helm/Chart.yaml`.
@@ -14,12 +14,12 @@ TEG is built on Envoy Gateway. The chart installs the Envoy Gateway controller (
 | **A. GitOps with Argo CD** (recommended) | Shared or long-lived clusters: Git is the source of truth, and Argo CD shows drift | `argocd-install.sh` → `teg-gitops-install.sh` |
 | **B. Helm** | Quick labs, or clusters where you don't want Argo CD | `teg-helm-install.sh` |
 
-Use one method per cluster. Don't install TEG and open-source Envoy Gateway (`../installation`) on the same
+Use one method per cluster. Don't install TEG and open-source Envoy Gateway on the same
 cluster: they share `envoy-gateway-system`, the CRDs and the controller name. Both scripts refuse to run if they find the other one.
 
 | File | Purpose |
 |------|---------|
-| `argocd-install.sh` | Installs Argo CD and logs the `argocd` CLI in (same as `../installation/argocd-install.sh`) |
+| `argocd-install.sh` | Installs Argo CD and logs the `argocd` CLI in |
 | `teg-gitops-install.sh` | Creates the pull secret (enterprise editions), then the `teg-gitops` Argo CD Application that points at `teg-installation/charts/teg-envoy-gateway-helm` |
 | `teg-helm-install.sh` | Creates the pull secret (enterprise editions), applies CRDs, then runs `helm upgrade --install` |
 | `upgrade-chart.sh` | Replaces the vendored chart with another TEG version (changes only the repo, not the cluster) |
@@ -52,18 +52,20 @@ To opt in to phone home on an enterprise edition, set `phoneHome.enabled: true` 
 ## Prerequisites
 
 - `kubectl` pointed at the target cluster (`kubectl config current-context`)
-- Method A: the `argocd` CLI (`brew install argocd`), plus a GitHub personal access token with read access if the repo is private
+- Method A: the `argocd` CLI (`brew install argocd`). The teg-labs repo is public, so Argo CD needs no Git credentials. A GitHub personal access token is needed only if you point `REPO_URL` at a private fork.
 - Method B: `helm` 3 (`brew install helm`)
 
 ## Method A: GitOps with Argo CD
 
-Argo CD reads the chart from GitHub, so commit and push `teg-installation/` before you sync.
+Argo CD reads the chart from `https://github.com/imnizam/teg-labs.git` (branch `main`, path `teg-installation/charts/teg-envoy-gateway-helm`),
+not from your working copy. Commit and push `teg-installation/` before you sync.
 
 ```bash
 cd teg-installation
 
-# 1. Install Argo CD (skip this if it's already installed; add GITHUB_PAT=... if the repo is private)
-GITHUB_PAT=<token> ./argocd-install.sh
+# 1. Install Argo CD (skip this if it's already installed)
+./argocd-install.sh
+# For a private fork instead: REPO_URL=<fork-url> GITHUB_PAT=<token> ./argocd-install.sh
 
 # 2. Create the TEG Application (pick one)
 ./teg-gitops-install.sh                                                  # community
@@ -93,10 +95,20 @@ Because the edition files live outside the vendored chart, `upgrade-chart.sh` do
 | `TEG_USER` / `TEG_PASS` | empty | Tetrate registry credentials (enterprise editions) |
 | `TEG_GATEWAY_NAMESPACES` | `platform` | Space-separated Gateway namespaces that get the pull secret |
 | `ARGOCD_NAMESPACE` | `argocd` | Namespace where Argo CD runs |
-| `REPO_URL` | this repo | Git repo Argo CD reads from |
+| `REPO_URL` | `https://github.com/imnizam/teg-labs.git` | Git repo Argo CD reads from |
 | `TARGET_REVISION` | `main` | Branch, tag or commit |
 
-For the `argocd-install.sh` options, see [`../installation/README.md`](../installation/README.md#options-for-argocd-installsh).
+### Options for `argocd-install.sh`
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `ARGOCD_VERSION` | `v3.6.7` | Argo CD release to install |
+| `ARGOCD_NAMESPACE` | `argocd` | Namespace for Argo CD |
+| `ARGOCD_PORT` | `8080` | Local port for the UI/API port-forward |
+| `ARGOCD_EXPOSE` | `portforward` | `portforward` or `loadbalancer` |
+| `REPO_URL` | `https://github.com/imnizam/teg-labs.git` | Git repo to register with Argo CD |
+| `GITHUB_USER` | `imnizam` | Git username for `REPO_URL` |
+| `GITHUB_PAT` | empty | Personal access token; the repo is registered only if set (not needed for the public repo) |
 
 ### Day-2 operations (Argo CD)
 
@@ -211,6 +223,6 @@ those namespaces need the pull secret (see [Editions](#editions)). If you change
 
 ## Next step
 
-Run the [quickstart](../scenarios/00-quickstart/README.md) to deploy a shared Gateway and a sample backend.
-The quickstart creates its own GatewayClass, `eg`, with the standard Envoy Gateway controller name, which the TEG controller reconciles.
-TEG also creates the `teg` GatewayClass, which is linked to the `teg-envoy-proxy` EnvoyProxy.
+Deploy a Gateway and a backend from [`../scenarios`](../scenarios).
+TEG creates the `teg` GatewayClass, which is linked to the `teg-envoy-proxy` EnvoyProxy.
+The TEG controller also reconciles any GatewayClass that uses the standard Envoy Gateway controller name.

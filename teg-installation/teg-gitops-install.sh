@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GitOps install of Tetrate Enterprise Gateway (TEG): Argo CD renders the TEG Helm
-# chart vendored in github.com/imnizam/envoy-gateway (teg-installation/charts/teg-envoy-gateway-helm).
+# chart vendored in github.com/imnizam/teg-labs (teg-installation/charts/teg-envoy-gateway-helm).
 # Upgrades and config changes = commit to that repo, not kubectl/helm.
 #
 # Run ./argocd-install.sh first (or use an existing Argo CD).
@@ -15,7 +15,7 @@
 #   TEG_USER / TEG_PASS     Tetrate registry credentials; enterprise and fips only
 #   TEG_GATEWAY_NAMESPACES  space-separated Gateway namespaces that get the pull secret (default platform)
 #   ARGOCD_NAMESPACE        namespace where Argo CD runs              (default argocd)
-#   REPO_URL                Git repo Argo CD reads from               (default the envoy-gateway repo)
+#   REPO_URL                Git repo Argo CD reads from               (default the teg-labs repo)
 #   TARGET_REVISION         branch, tag or commit                     (default main)
 #
 # The pull secret is created with kubectl, never committed to Git.
@@ -28,7 +28,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib.sh"
 
 ARGOCD_NAMESPACE="${ARGOCD_NAMESPACE:-argocd}"
-REPO_URL="${REPO_URL:-https://github.com/imnizam/envoy-gateway.git}"
+REPO_URL="${REPO_URL:-https://github.com/imnizam/teg-labs.git}"
 TARGET_REVISION="${TARGET_REVISION:-main}"
 APP_NAME="teg-gitops"
 CHART_PATH="teg-installation/charts/teg-envoy-gateway-helm"

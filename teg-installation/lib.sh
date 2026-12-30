@@ -57,8 +57,8 @@ ensure_pull_secrets() {
   done
 }
 
-# Refuses to run on a cluster that already has open-source Envoy Gateway from
-# ../installation: both use envoy-gateway-system and the same CRDs and controller name.
+# Refuses to run on a cluster that already has open-source Envoy Gateway:
+# both use envoy-gateway-system and the same CRDs and controller name.
 check_no_oss_envoy_gateway() {
   if kubectl get application.argoproj.io -A 2>/dev/null | grep -q 'envoy-gateway-gitops'; then
     die "Argo CD Application 'envoy-gateway-gitops' (open-source Envoy Gateway) exists; remove it before installing TEG"

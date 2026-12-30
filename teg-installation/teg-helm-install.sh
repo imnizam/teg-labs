@@ -85,10 +85,7 @@ kubectl -n "${TEG_NAMESPACE}" get pods
 
 log "TEG is ready"
 cat <<EOF
-Next step - run the quickstart from the repo root:
-  ./scenarios/00-quickstart/certs.sh
-  kubectl apply -k scenarios/00-quickstart
-  kubectl apply -f scenarios/00-quickstart/backend.yaml
+Next step - deploy a Gateway and backend from scenarios/ in the teg-labs repo root.
 
 Upgrade or change config : ./upgrade-chart.sh <version> or edit values/, then re-run this script
 Uninstall                : helm uninstall ${TEG_RELEASE} -n ${TEG_NAMESPACE}
