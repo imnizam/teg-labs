@@ -1,0 +1,28 @@
+{{- $pdb := .Values.podDisruptionBudget }}
+{{- if or (and $pdb.minAvailable (ge (int $pdb.minAvailable) 1) ) (and $pdb.maxUnavailable (ge (int $pdb.maxUnavailable) 1) )}}
+{{- if and $pdb.minAvailable $pdb.maxUnavailable }}
+  {{- fail "podDisruptionBudget.minAvailable and podDisruptionBudget.maxUnavailable are mutually exclusive; set only one" }}
+{{- end }}
+{{- if and (not $pdb.minAvailable) (not $pdb.maxUnavailable) }}
+  {{- fail "set one of podDisruptionBudget.minAvailable or podDisruptionBudget.maxUnavailable when enabling the PodDisruptionBudget" }}
+{{- end }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: teg-envoy-gateway
+  namespace: '{{ .Release.Namespace }}'
+  labels:
+    control-plane: teg-envoy-gateway
+  {{- include "teg.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      control-plane: teg-envoy-gateway
+    {{- include "teg.selectorLabels" . | nindent 6 }}
+  {{- if $pdb.minAvailable }}
+  minAvailable: {{ $pdb.minAvailable }}
+  {{- end }}
+  {{- if $pdb.maxUnavailable }}
+  maxUnavailable: {{ $pdb.maxUnavailable }}
+  {{- end }}
+{{- end }}

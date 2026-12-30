@@ -1,0 +1,246 @@
+# Default values for teg-envoy-gateway.
+# This is a YAML-formatted file.
+# Declare variables to be passed into your templates.
+
+# -- Labels to apply to all resources created by this chart (Deployment, Job, Service, RBAC, etc.)
+commonLabels: {}
+# -- Phone-home telemetry. Only affects the **enterprise** edition, where phone-home is off by
+# default and this opts in. The community edition always reports regardless of this value.
+phoneHome:
+  # -- Enable the phone-home client in the enterprise edition (no effect on the community edition).
+  enabled: false
+# -- Tetrate Enterprise Gateway for Envoy control plane components configuration options
+# @default -- -
+deployment:
+  # -- Tetrate Enterprise Gateway for Envoy deployment configuration
+  # @default -- -
+  tegEnvoyGateway:
+    # -- Tetrate Enterprise Gateway for Envoy image configuration
+    # @default -- -
+    image:
+      # The default image is the community edition, which includes an always-on phone-home client.
+      # For the enterprise edition (no phone-home), override this repository to the credentialed
+      # registry: tetrate-envoy-gateway.containers.dl.tetrate.io/teg-envoy-gateway (non-FIPS) or
+      # fips-containers.teg.tetratelabs.com/teg-envoy-gateway (FIPS).
+      # -- Tetrate Enterprise Gateway for Envoy image repository
+      repository: tetrate/teg-envoy-gateway
+      # -- Tetrate Enterprise Gateway for Envoy image tag
+      tag: 'v1.10.1'
+      # -- Tetrate Enterprise Gateway for Envoy image pull policy
+      pullPolicy: IfNotPresent
+      # -- Tetrate Enterprise Gateway for Envoy image pull secrets
+      pullSecrets: []
+    # -- Tetrate Enterprise Gateway for Envoy replicas in cluster
+    replicas: 1
+    # -- Custom annotations to add to the Deployment metadata
+    annotations: {}
+    # -- Tetrate Enterprise Gateway for Envoy pod configuration
+    pod:
+      # -- Custom annotations to add to pods
+      annotations: {}
+      # -- Custom labels to add to pods (in addition to standard labels)
+      labels: {}
+      nodeSelector: {}
+      affinity: {}
+      topologySpreadConstraints: []
+      tolerations: []
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+    # -- Tetrate Enterprise Gateway for Envoy con configuration
+    container:
+      securityContext:
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+        privileged: false
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+    # -- Tetrate Enterprise Gateway for Envoy deployment resources
+    # More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+    resources:
+      # @ignore
+      limits:
+        cpu: 500m
+        memory: 1024Mi
+      # @ignore
+      requests:
+        cpu: 100m
+        memory: 256Mi
+    # -- Tetrate Enterprise Gateway for Envoy startup probe. It holds off the liveness and readiness
+    # probes until the controller has started, so they need no initialDelaySeconds. Set to `null` to
+    # disable. Only the httpGet handler is supported.
+    # Ref: https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/#define-startup-probes
+    startupProbe:
+      httpGet:
+        path: /healthz
+        port: 8081
+      failureThreshold: 30
+      periodSeconds: 1
+      successThreshold: 1
+      timeoutSeconds: 1
+    # -- Tetrate Enterprise Gateway for Envoy liveness probe. Only the httpGet handler is supported.
+    livenessProbe:
+      httpGet:
+        path: /healthz
+        port: 8081
+      periodSeconds: 20
+      successThreshold: 1
+      timeoutSeconds: 1
+    # -- Tetrate Enterprise Gateway for Envoy readiness probe. Only the httpGet handler is supported.
+    readinessProbe:
+      httpGet:
+        path: /readyz
+        port: 8081
+      periodSeconds: 10
+      successThreshold: 1
+      timeoutSeconds: 1
+# -- PodDisruptionBudget configuration for the teg manager pods
+podDisruptionBudget:
+  # -- Minimum number of pods that must remain available.
+  minAvailable: 0
+  # -- Maximum number of pods that may be disrupted simultaneously (mutually exclusive with minAvailable).
+  # maxUnavailable: 1
+# -- TEG Certificate Generation Job configuration used to generate
+# TLS Certificates for Redis
+certgen:
+  job:
+    annotations: {}
+    # -- Tetrate Enterprise Gateway for Envoy certgen job pod configuration
+    # @default -- -
+    pod:
+      # -- Custom labels to add to the certgen job pods (in addition to standard labels)
+      labels: {}
+    resources: {}
+    # -- Node selector for certgen job pod scheduling (e.g. pin to amd64 nodes)
+    nodeSelector: {}
+    # -- Affinity rules for certgen job pod scheduling
+    affinity: {}
+    # -- Tolerations for certgen job pod scheduling
+    tolerations: []
+    ttlSecondsAfterFinished: 30
+  rbac:
+    annotations: {}
+    labels: {}
+# -- TEG Redis deployment configuration.
+# While the TEG-managed Redis instance is a great way to get started, it is not deployed in a
+# production-hardened manner and should be considered suitable for demo purposes only. It is a single,
+# non-replicated instance with no persistence, no high availability and no backup, so a restart loses
+# all rate limit counters. For production, run your own hardened Redis: set `redis.disabled=true` and
+# point `gateway-helm.config.envoyGateway.rateLimit.backend.redis.url` at it.
+# @default -- -
+redis:
+  # -- Redis enabled by default
+  disabled: false
+  # -- Redis replicas to deploy
+  replicas: 1
+  # -- default user auth password for redis deployment
+  password: ""
+  # -- Redis image configuration
+  # @default --  -
+  image:
+    # -- Redis image repository
+    repository: redis
+    # -- Redis image tag
+    tag: 8.6.7
+    # -- Redis image pull policy in cluster
+    pullPolicy: IfNotPresent
+    # -- Redis image pull secrets
+    pullSecrets: []
+  # -- Redis deployment resources
+  # More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+  resources:
+    # @ignore
+    limits:
+      cpu: 1500m
+      memory: 512Mi
+    # @ignore
+    requests:
+      cpu: 100m
+      memory: 256Mi
+  # -- Redis service configuration
+  # @default -- -
+  service:
+    # -- Redis service type
+    type: ClusterIP
+    # -- Redis service exposed port
+    port: 6379
+# -- Envoy Gateway installation configuration.
+# Detailed configuration documentation can be found here: https://github.com/envoyproxy/gateway/tree/main/charts/gateway-helm
+# Tetrate Enterprise Gateway for Envoy configures underlying Envoy gateway installation configuration. In case there are any conflicts,
+# between TEG configuration and EG configuration provided here, EG configuration is given precedence.
+gateway-helm:
+  # -- Labels to apply to all Envoy Gateway (subchart) resources
+  commonLabels: {}
+  global:
+    images:
+      envoyProxy:
+        # -- Default data-plane Envoy image for every Gateway the control plane manages, whatever
+        # GatewayClass provisioned it. This is a Built-on-Envoy image that bundles the dynamic
+        # modules configured in `gateway-helm.config.envoyGateway.envoyProxy.dynamicModules`, so WAF
+        # works out of the box without any image customization.
+        # Override this to use a FIPS Envoy image (e.g. fips-containers.teg.tetratelabs.com/envoy:distroless-v<teg-ver>).
+        image: docker.io/tetrate/teg-envoy:distroless-v1.10.1
+  config:
+    envoyGateway:
+      extensionApis:
+        enableEnvoyPatchPolicy: true
+      envoyProxy:
+        dynamicModules:
+          - name: composer
+            doNotClose: true
+            source:
+              type: Local
+              local:
+                path: /usr/local/lib/tetrateio/libcomposer.so
+        logging:
+          level:
+            # -- All Envoy log areas to log at level warn.
+            # Individual areas can be altered with eg `oauth2: debug`.
+            default: warn
+      provider:
+        kubernetes:
+          overwrite_control_plane_certs: false
+          rateLimitDeployment:
+            container:
+              env:
+                - name: LOG_FORMAT
+                  value: json
+                - name: REDIS_HEALTH_CHECK_ACTIVE_CONNECTION
+                  value: "false"
+                - name: REDIS_TYPE
+                  value: SINGLE
+                - name: REDIS_TLS_CACERT
+                  value: /redis-certs/ca.crt
+      rateLimit:
+        backend:
+          type: Redis
+          redis:
+            # -- If you change the namespace or name of the Redis Service, change this to match
+            url: teg-redis.envoy-gateway-system.svc.cluster.local:6379
+            tls:
+              certificateRef:
+                name: redis-tls
+# -- GatewayClass created by this chart for the Tetrate Enterprise Gateway for Envoy data plane.
+# @default -- -
+gatewayClass:
+  # -- Create the GatewayClass. Set to false when the class is managed separately, or to install TEG
+  # alongside an existing installation that already owns a GatewayClass of this name.
+  enabled: true
+  # -- Name of the GatewayClass. Gateways select it via `spec.gatewayClassName`. The controller that
+  # reconciles it is taken from `gateway-helm.config.envoyGateway.gateway.controllerName`, so the two
+  # cannot drift apart.
+  name: teg
+config:
+  # -- Overrides for every Envoy Proxy replica in each Gateway which uses the GatewayClass created by this chart (named by `gatewayClass.name`, which references the EnvoyProxy resource made from these values), as an EnvoyProxy object (https://gateway.envoyproxy.io/latest/api/extension_types/#envoyproxyspec).
+  # Prefer the fleet-wide keys instead: `gateway-helm.global.images.envoyProxy.image` for the data-plane image, `gateway-helm.config.envoyGateway.envoyProxy` for everything else. Those reach every Gateway the control plane manages, whatever GatewayClass provisioned it, which is the scope the TEG dynamic modules are configured at. The chart's own defaults live there, and the EnvoyProxy this chart creates picks them up automatically.
+  # Set this key only when the GatewayClass this chart creates should differ from the rest of the fleet: it is merged last and wins.
+  envoyProxy: {}

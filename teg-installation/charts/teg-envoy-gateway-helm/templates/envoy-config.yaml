@@ -1,0 +1,24 @@
+{{- if .Values.gatewayClass.enabled -}}
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: {{ .Values.gatewayClass.name }}
+  labels:
+  {{- include "teg.labels" . | nindent 4 }}
+spec:
+  {{- /* Taken from the same key that configures the control plane, so the class and the control
+  plane that reconciles it cannot drift apart. */}}
+  controllerName: {{ dig "config" "envoyGateway" "gateway" "controllerName" "" (index .Values "gateway-helm") | default "gateway.envoyproxy.io/gatewayclass-controller" }}
+  parametersRef:
+    group: gateway.envoyproxy.io
+    kind: EnvoyProxy
+    name: teg-envoy-proxy
+    namespace: '{{ .Release.Namespace }}'
+---
+{{- end }}
+{{ $baseEnvoyConfig := include "envoy-configuration" . | fromYaml }}
+{{ $fleetDefaults := dict "spec" (include "envoy-configuration-fleet-defaults" . | fromYaml) }}
+{{ $userEnvoyConfig := dict "spec" .Values.config.envoyProxy }}
+# Favours userEnvoyConfig, then the fleet-wide defaults, on conflicts
+{{ $mergedEnvoyConfig := merge $userEnvoyConfig $fleetDefaults $baseEnvoyConfig }}
+{{- toYaml $mergedEnvoyConfig }}
