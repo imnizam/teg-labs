@@ -79,6 +79,30 @@ Commands in all READMEs are written to run from the repo root (`teg-labs/`). The
 | **EnvoyPatchPolicy enabled** in TEG's config, for private upstream clusters that composer filters call | 21, 23 |
 | GatewayClass `teg` with EnvoyProxy `teg-envoy-proxy`, registry pull secrets, editions (community, enterprise, FIPS) | [`teg-installation`](teg-installation/README.md), [00](scenarios/00-quickstart/README.md) |
 
+### Only in TEG: not available in open-source Envoy Gateway
+
+These need TEG itself. Open-source Envoy Gateway has no equivalent API, controller or build.
+
+| Only in TEG | What open-source Envoy Gateway has instead | Where |
+|-------------|--------------------------------------------|-------|
+| **`ExtendedSecurityPolicy`** (`teg.tetrate.io/v1alpha1`) and the **`teg-envoy-gateway` controller**: one policy turns on the WAF for a whole Gateway, with an `Accepted` status. The controller generates and maintains the Envoy patch | No Gateway-wide WAF policy kind. You attach a WAF filter to each route yourself, or write and maintain the `EnvoyPatchPolicy` by hand | 04 |
+| **TEG's default WAF policy** (`/etc/teg/waf/teg-default.conf`, shipped in the image): blocking mode, body-inspection limits sized for Envoy Gateway's buffers, response inspection off. Per TEG's docs, invalid directives are reported in the policy status and the last valid WAF config keeps running | You write and tune the whole Coraza configuration yourself | 04 |
+| **Auto-mount** (`teg.tetrate.io/auto-mount` label, `scope` / `targets` / `items` annotations): a ConfigMap or Secret is mounted into the Envoy pods of the Gateways it names, and a change rolls those pods | Add volumes and volume mounts to each `EnvoyProxy` by hand, for every file | 17, 19, 22, 24 |
+| **Tetrate-built Envoy images with the WAF and the `composer` extensions already inside, loaded fleet-wide** (the module is built from Tetrate's own source, `tetrateio/envoy-dynamic-modules/teg`, found in the binary) | Upstream Envoy images. Modules come from images you mount and allow-list on each EnvoyProxy (see the next table) | all composer scenarios |
+| **FIPS edition**: Envoy images from Tetrate's FIPS registry (`fips-containers.teg.tetratelabs.com`), with a FIPS build of the extensions (per TEG's docs, `jwe-decrypt`, `opa` and `saml` are left out) | No FIPS images | [`teg-installation`](teg-installation/README.md#editions) |
+| **Enterprise distribution**: images from Tetrate's registry with credentials, phone home off by default (opt in), and a vendor behind them | Community images on Docker Hub | [`teg-installation`](teg-installation/README.md#editions) |
+
+### Ready-made in TEG, but possible with open-source Envoy Gateway
+
+TEG makes these easy, but they aren't exclusive. Don't count them as TEG-only when comparing products.
+
+| In TEG | How to do it with open-source Envoy Gateway | Where |
+|--------|---------------------------------------------|-------|
+| Extensions: `coraza-waf`, `openapi-validator`, `opa`, `cedar-auth`, `openfga`, `file-server`, `token-exchange`, `jwe-decrypt`, `llm-proxy` and others | They are open source ([Built On Envoy](https://builtonenvoy.io/extensions/), the `composer` module). Mount the composer image as an image volume and allow-list it in `EnvoyProxy.spec.dynamicModules`, as the [Envoy Gateway labs' scenario 04](https://github.com/imnizam/envoy-gateway/tree/main/scenarios/04-waf-dynamic-module) does. Versions differ from TEG's build, and you maintain the image | 04, 17–19, 21–25 |
+| Global rate limiting with Redis | Configure `rateLimit.backend.redis` in Envoy Gateway and run your own Redis. TEG adds the Redis, its TLS certificates and the wiring | 05, 25 |
+| `EnvoyPatchPolicy` | An Envoy Gateway feature that is off by default (`extensionApis.enableEnvoyPatchPolicy`). TEG turns it on | 21, 23 |
+| Everything in scenarios 01–03, 06–16 and 20 | Gateway API and Envoy Gateway policies: identical on both | 01–16, 20 |
+
 ### Not covered, and why
 
 | TEG feature | Reason |
