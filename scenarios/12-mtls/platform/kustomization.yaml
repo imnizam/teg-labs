@@ -1,0 +1,51 @@
+# Platform component for scenario 12 (mutual TLS). Owned by the platform team.
+# Enabled in scenarios/00-quickstart/kustomization.yaml:
+#   kubectl apply -k scenarios/00-quickstart
+# Prerequisite: ../certs.sh (creates the CA ConfigMap and Envoy's client
+# certificate Secret referenced below).
+#
+#  - Gateway listener "mtls" for mtls.api-gateway.demo on :443. It is its own
+#    listener so that requiring client certificates doesn't affect the other
+#    *.api-gateway.demo applications on the same port (TLS SNI picks the listener).
+#  - ClientTrafficPolicy: clients of that listener must present a certificate
+#    signed by the demo client CA; certificate details go to the backend (XFCC).
+#  - EnvoyProxy backendTLS: the certificate Envoy presents to backends that
+#    require mTLS (used for upstreams that have a BackendTLSPolicy).
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - client-traffic-policy.yaml
+patches:
+  - target:
+      group: gateway.networking.k8s.io
+      kind: Gateway
+      name: eg
+    patch: |-
+      - op: add
+        path: /spec/listeners/-
+        value:
+          name: mtls
+          protocol: HTTPS
+          port: 443
+          hostname: mtls.api-gateway.demo
+          tls:
+            mode: Terminate
+            certificateRefs:
+              - {kind: Secret, group: "", name: api-gateway-demo-tls}
+          allowedRoutes:
+            namespaces:
+              from: Selector
+              selector:
+                matchLabels:
+                  shared-gateway-access: "true"
+  - target:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: eg-proxy
+    patch: |-
+      - op: add
+        path: /spec/backendTLS
+        value:
+          clientCertificateRef:
+            kind: Secret
+            name: envoy-backend-client

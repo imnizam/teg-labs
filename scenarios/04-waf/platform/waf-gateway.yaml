@@ -1,0 +1,70 @@
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: eg-waf-proxy
+  namespace: platform
+spec:
+  # Keep TEG's image, pull secret and modules from the GatewayClass EnvoyProxy.
+  mergeType: StrategicMerge
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        replicas: 1
+      envoyService:
+        type: LoadBalancer
+        annotations:
+          service.beta.kubernetes.io/aws-load-balancer-type: external
+          service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+          service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+          service.beta.kubernetes.io/aws-load-balancer-attributes: load_balancing.cross_zone.enabled=true
+          service.beta.kubernetes.io/aws-load-balancer-target-group-attributes: preserve_client_ip.enabled=true
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: eg-waf
+  namespace: platform
+spec:
+  gatewayClassName: teg
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: eg-waf-proxy
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: "*.api-gateway.demo"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - {kind: Secret, group: "", name: api-gateway-demo-tls}
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels: {shared-gateway-access: "true"}
+---
+# TEG's Web Application Firewall for everything on Gateway eg-waf.
+# 'waf: {}' alone applies TEG's default policy. The directives below are that
+# default (TEG settings + OWASP Core Rule Set) with one platform rule added.
+apiVersion: teg.tetrate.io/v1alpha1
+kind: ExtendedSecurityPolicy
+metadata:
+  name: waf
+  namespace: platform
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: Gateway, name: eg-waf}
+  waf:
+    directives: |
+      # TEG defaults: blocking mode (SecRuleEngine On), 4 KiB body inspection window,
+      # response bodies not inspected. Shipped in the TEG Envoy image.
+      Include /etc/teg/waf/teg-default.conf
+      Include @crs-setup.conf
+      # Platform rule: no client reaches /admin through this Gateway.
+      SecRule REQUEST_URI "@beginsWith /admin" "id:100001,phase:1,deny,status:403,log,msg:'admin path blocked at gateway'"
+      # OWASP Core Rule Set (SQL injection, XSS, path traversal, scanners, ...)
+      Include @owasp_crs/*.conf

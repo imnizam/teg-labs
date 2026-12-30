@@ -1,0 +1,21 @@
+# HTTP/3 for every HTTPS listener of the shared Gateway. A listener-specific
+# ClientTrafficPolicy (such as scenario 12's on "mtls") takes precedence for
+# that listener.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: http3
+  namespace: platform
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: eg
+  http3:
+    # Public UDP port of the NLB (see kustomization.yaml): alt-svc: h3=":8443"
+    advertisedPort: 8443
+  tls:
+    # Set explicitly: with a ClientTrafficPolicy attached, Envoy Gateway v1.10.1
+    # offered only http/1.1 on TCP (h2 disappeared) although the documented
+    # default is [h2, http/1.1]. Found while testing this scenario.
+    alpnProtocols: [h2, http/1.1]

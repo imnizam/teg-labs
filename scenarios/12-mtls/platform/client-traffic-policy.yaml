@@ -1,0 +1,24 @@
+# Require and verify client certificates on the "mtls" listener only.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: mtls-clients
+  namespace: platform
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: eg
+      sectionName: mtls
+  tls:
+    # Set explicitly: see 15-http-versions/platform/http3.yaml (h2 is lost otherwise).
+    alpnProtocols: [h2, http/1.1]
+    clientValidation:
+      caCertificateRefs:
+        - {kind: ConfigMap, group: "", name: mtls-client-ca}
+  headers:
+    # Replace any client-sent X-Forwarded-Client-Cert with the verified
+    # certificate's details, so the backend knows who the client is.
+    xForwardedClientCert:
+      mode: SanitizeSet
+      certDetailsToAdd: [Subject, URI]

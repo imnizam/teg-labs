@@ -1,0 +1,95 @@
+# Scenario 15 - HTTP/1.1, HTTP/2 and HTTP/3 (application team).
+#
+#   https://proto.api-gateway.demo/      HTTP/1.1, HTTP/2 (ALPN) or HTTP/3 (QUIC) from the client
+#   http://proto.api-gateway.demo/       HTTP/1.1 or cleartext HTTP/2 (h2c, prior knowledge)
+#   .../h2c                              same backend, but Envoy speaks HTTP/2 (h2c) to it
+#
+# The backend (nginx) reports the protocol it received from Envoy ("proto"),
+# so both hops are visible: client -> Envoy and Envoy -> backend.
+# HTTP/3 needs the platform component (./platform).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: http-versions-demo
+  labels:
+    shared-gateway-access: "true"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: echo
+  namespace: http-versions-demo
+data:
+  default.conf: |
+    server {
+      listen 3000;
+      http2 on;            # accept cleartext HTTP/2 (h2c) as well as HTTP/1.1
+      location / {
+        default_type application/json;
+        return 200 '{"pod":"$hostname","proto":"$server_protocol","host":"$host","x_forwarded_proto":"$http_x_forwarded_proto"}\n';
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: echo
+  namespace: http-versions-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: echo}
+  template:
+    metadata:
+      labels: {app: echo}
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.29-alpine
+          ports:
+            - containerPort: 3000
+          volumeMounts:
+            - {name: conf, mountPath: /etc/nginx/conf.d}
+      volumes:
+        - name: conf
+          configMap: {name: echo}
+---
+# Default: Envoy talks HTTP/1.1 to the backend, whatever the client used.
+apiVersion: v1
+kind: Service
+metadata:
+  name: echo
+  namespace: http-versions-demo
+spec:
+  selector: {app: echo}
+  ports:
+    - {name: http, port: 3000, targetPort: 3000}
+---
+# appProtocol kubernetes.io/h2c: Envoy talks cleartext HTTP/2 to the backend.
+apiVersion: v1
+kind: Service
+metadata:
+  name: echo-h2c
+  namespace: http-versions-demo
+spec:
+  selector: {app: echo}
+  ports:
+    - {name: h2c, port: 3000, targetPort: 3000, appProtocol: kubernetes.io/h2c}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: proto
+  namespace: http-versions-demo
+spec:
+  parentRefs:
+    - {name: eg, namespace: platform, sectionName: https}
+    - {name: eg, namespace: platform, sectionName: http}
+  hostnames: ["proto.api-gateway.demo"]
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /h2c}
+      backendRefs:
+        - {name: echo-h2c, port: 3000}
+    - backendRefs:
+        - {name: echo, port: 3000}

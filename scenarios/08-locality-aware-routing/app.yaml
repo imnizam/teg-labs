@@ -1,0 +1,105 @@
+# Scenario 08 - locality (zone) aware routing and zone failover (application team).
+# Host locality.api-gateway.demo on the shared Gateway's https listener.
+#
+# One Service "echo" with 2 pods pinned to ZONE_A and 2 pods pinned to ZONE_B.
+# The platform runs one Envoy replica per zone (scenarios/00-quickstart/platform.yaml).
+# With zone-aware routing each Envoy sends traffic to backends in its own zone,
+# and fails over to the other zone when its local backends are gone.
+#
+# ZONE_A / ZONE_B are filled in by ./deploy.sh from the nodes' zone labels.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: locality-demo
+  labels:
+    shared-gateway-access: "true"
+---
+apiVersion: v1
+kind: Service
+metadata: {name: echo, namespace: locality-demo}
+spec:
+  selector: {app: echo}
+  ports: [{name: http, port: 3000, targetPort: 3000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: echo-zone-a, namespace: locality-demo}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: echo, zone: a}
+  template:
+    metadata:
+      labels: {app: echo, zone: a}
+    spec:
+      nodeSelector:
+        topology.kubernetes.io/zone: ZONE_A
+      containers:
+        - name: echo
+          image: registry.k8s.io/gateway-api/conformance/echo-basic:v0.1.0
+          ports: [{containerPort: 3000}]
+          env:
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: echo-zone-b, namespace: locality-demo}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: echo, zone: b}
+  template:
+    metadata:
+      labels: {app: echo, zone: b}
+    spec:
+      nodeSelector:
+        topology.kubernetes.io/zone: ZONE_B
+      containers:
+        - name: echo
+          image: registry.k8s.io/gateway-api/conformance/echo-basic:v0.1.0
+          ports: [{containerPort: 3000}]
+          env:
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: locality, namespace: locality-demo}
+spec:
+  parentRefs: [{name: eg, namespace: platform, sectionName: https}]
+  hostnames: [locality.api-gateway.demo]
+  rules:
+    - backendRefs: [{name: echo, port: 3000}]
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata: {name: zone-aware, namespace: locality-demo}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: locality}
+  loadBalancer:
+    type: RoundRobin
+    zoneAware:
+      preferLocal:
+        # Envoy's default is 6 endpoints; below that zone-aware routing stays off.
+        minEndpointsThreshold: 1
+  # Detect dead endpoints quickly so failover doesn't wait for EndpointSlice updates.
+  healthCheck:
+    passive:
+      consecutive5XxErrors: 2
+      consecutiveGatewayErrors: 2
+      interval: 2s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 100
+---
+# Same Service, no zone-aware policy: for comparison (spreads across both zones).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: locality-baseline, namespace: locality-demo}
+spec:
+  parentRefs: [{name: eg, namespace: platform, sectionName: https}]
+  hostnames: [locality.api-gateway.demo]
+  rules:
+    - matches: [{path: {type: PathPrefix, value: /baseline}}]
+      backendRefs: [{name: echo, port: 3000}]

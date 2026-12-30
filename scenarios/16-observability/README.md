@@ -1,0 +1,261 @@
+# 16 – Observability: metrics, logs, traces, and a running Grafana dashboard
+
+The shared Gateway reports every request three ways, and a Grafana dashboard puts them together:
+- **Metrics:** Prometheus scrapes Envoy's own metrics.
+- **Access logs:** sent over OpenTelemetry (OTLP) to the OpenTelemetry Collector and stored in Loki. They're also still written to stdout.
+- **Traces:** every request is traced, sent over OTLP to the collector, and stored in Tempo.
+- **Grafana:** Envoy Gateway's dashboards plus one for this lab, with live data from a traffic generator. Log lines link to their traces.
+
+Based on Envoy Gateway's [Grafana integration](https://gateway.envoyproxy.io/docs/tasks/observability/grafana-integration/) and proxy [metrics](https://gateway.envoyproxy.io/docs/tasks/observability/proxy-metric/), [tracing](https://gateway.envoyproxy.io/docs/tasks/observability/proxy-trace/) and [access log](https://gateway.envoyproxy.io/docs/tasks/observability/proxy-accesslog/) tasks.
+
+## Tested with
+
+| Component | Version |
+|-----------|---------|
+| TEG | Tetrate Enterprise Gateway for Envoy v1.10.1.3, enterprise edition (chart `teg-envoy-gateway-helm` v1.10.1, Envoy Gateway v1.10.1 inside) |
+| Envoy proxy | v1.40.2 (TEG image `envoy:distroless-v1.10.1.1`) |
+| Add-ons chart | `oci://docker.io/envoyproxy/gateway-addons-helm` v1.10.1: Prometheus, Grafana 12.3.1, Tempo, Loki, Fluent Bit, OpenTelemetry Collector (contrib) 0.164.0 |
+| Kubernetes | Amazon EKS v1.37 |
+| Tested on | 2026-12-30: **13/13 checks passed** |
+
+## What it shows
+
+| Signal | Check |
+|--------|-------|
+| Metrics | Both Envoy pods scraped. Request rate by status class (2xx, 4xx, 5xx) and the p95 latency for the route |
+| Traces | All 25 tagged requests found in Tempo with TraceQL. Spans carry method, URL, status, protocol, upstream cluster and `k8s.cluster.name` |
+| Logs | All 20 tagged requests in Loki, with `trace_id` and `span_id`. A log's `trace_id` opens the matching trace in Tempo |
+| Dashboard | Lab dashboard and Envoy Gateway's 5 dashboards loaded. All data sources healthy, every Prometheus panel has data. Anonymous users can view but not edit |
+
+## How it works
+
+```
+                 ┌── :19001/stats/prometheus ◄── scrape ── Prometheus ──┐
+ Envoy (eg-*) ───┼── access log (OTLP) ──┐                              ├──► Grafana
+                 └── spans (OTLP) ───────┴► OTel Collector ─► Loki ─────┤    (dashboards,
+                                                          └─► Tempo ────┘     log ↔ trace links)
+```
+
+**Observability stack** ([`install-addons.sh`](install-addons.sh), [`addons-values.yaml`](addons-values.yaml)): Envoy Gateway's add-ons chart in namespace `monitoring`, as in the Grafana integration task, with these changes:
+
+| Setting | Chart default | Here | Why |
+|---------|---------------|------|-----|
+| Grafana, Prometheus, Tempo Services | `LoadBalancer` | `ClusterIP` | This cluster is internet-facing. Use `kubectl port-forward` |
+| Grafana login | admin/admin, anonymous **Admin** | random admin password (Secret `grafana-admin`), anonymous **Viewer** | Viewing needs no login, changes do |
+| OpenTelemetry Collector | off | on | Receives Envoy's OTLP logs and traces |
+| Data sources | no fixed UIDs | UIDs `prometheus`, `tempo`, `loki`, plus log → trace and trace → log links | The lab dashboard refers to them |
+| Dashboards | folder `envoy-gateway` | plus folder `labs` (ConfigMap `grafana-dashboards-labs`) | The lab dashboard |
+
+**Envoy telemetry** ([`platform/`](platform), a component enabled in [`00-quickstart/kustomization.yaml`](../00-quickstart/kustomization.yaml)), set on the EnvoyProxy `eg-proxy`:
+
+```yaml
+telemetry:
+  metrics:
+    prometheus: {}                    # :19001/stats/prometheus (default), scraped via pod annotations
+    enableVirtualHostStats: true
+  accessLog:
+    settings:
+      - sinks:
+          - type: File                # keep the JSON access log on stdout
+            file: {path: /dev/stdout}
+          - type: OpenTelemetry       # and send it over OTLP
+            openTelemetry:
+              backendRefs: [{name: otel-collector, namespace: monitoring, port: 4317}]
+              resources: {k8s.cluster.name: apigw-demo}
+  tracing:
+    samplingRate: 100                 # every request (demo setting)
+    provider:
+      type: OpenTelemetry
+      backendRefs: [{name: otel-collector, namespace: monitoring, port: 4317}]
+    customTags:
+      k8s.cluster.name: {type: Literal, literal: {value: apigw-demo}}
+```
+
+A ReferenceGrant in `monitoring` (created by `install-addons.sh`) allows the EnvoyProxy in `platform` to reference the collector Service.
+
+**Application** ([`app.yaml`](app.yaml)): go-httpbin behind `obs.api-gateway.demo`, and a `traffic` Deployment that sends about 5 requests per second through the Gateway: mostly 200s, some 404s and 503s, and slow requests. The dashboards always have something to show.
+
+### The lab dashboard
+
+`API Gateway labs (Envoy Gateway)`, generated by [`dashboards/generate.py`](dashboards/generate.py) into [`dashboards/api-gateway-labs.json`](dashboards/api-gateway-labs.json), refreshing every 10 s:
+
+| Row | Panels |
+|-----|--------|
+| Summary | Requests/s, 5xx ratio, p95 latency, active client connections, healthy endpoints, Envoy replicas up |
+| Traffic | Requests/s by route (all namespaces); responses by status class (selected namespace) |
+| Latency | p50/p95/p99 upstream latency; requests/s per Envoy pod |
+| Logs | Access log from Loki, one line per request, with a `trace_id` link to Tempo |
+| Traces | Recent traces from Tempo for the selected host |
+
+Variables: **Route namespace** (`obs-demo`, `tls-demo`, `jwt-demo`, …) and **Host** for the traces table. Other scenarios' traffic shows up when you pick their namespace.
+
+## Files
+
+| File | Purpose |
+|------|---------|
+| [`install-addons.sh`](install-addons.sh) | Installs the add-ons chart with [`addons-values.yaml`](addons-values.yaml), the dashboard ConfigMap and the ReferenceGrant |
+| [`platform/kustomization.yaml`](platform/kustomization.yaml) | Component: EnvoyProxy telemetry (metrics, OTLP access logs, OTLP traces) |
+| [`dashboards/generate.py`](dashboards/generate.py), [`dashboards/api-gateway-labs.json`](dashboards/api-gateway-labs.json) | The lab dashboard (edit the generator, then re-run it and `install-addons.sh`) |
+| [`app.yaml`](app.yaml) | Namespace `obs-demo`, go-httpbin, HTTPRoute, traffic generator |
+| [`test.sh`](test.sh) | Tagged requests found in Prometheus, Tempo and Loki; Grafana dashboards, data sources and panel queries |
+
+## Prerequisites
+
+Platform with the HTTPS listener (`./scenarios/00-quickstart/certs.sh`). The cluster needs room for the stack: about 1 CPU and 2 GiB of memory.
+
+## Deploy
+
+```bash
+./scenarios/16-observability/install-addons.sh     # observability stack in "monitoring" (a few minutes)
+kubectl apply -k scenarios/00-quickstart           # platform build with the telemetry component
+kubectl apply -f scenarios/16-observability/app.yaml
+```
+
+### Open the dashboard
+
+```bash
+kubectl -n monitoring port-forward svc/grafana 3000:80
+open http://localhost:3000/d/api-gateway-labs
+# Envoy Gateway's dashboards: Dashboards > envoy-gateway. Explore: Tempo (TraceQL), Loki ({exporter="OTLP"}).
+# Admin login (to edit): admin / $(kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.password}' | base64 -d)
+```
+
+## Test
+
+```bash
+./scenarios/16-observability/test.sh
+```
+
+## Results
+
+Recorded on 2026-12-30 on TEG with `./scenarios/16-observability/test.sh` (full run of all scenarios, every check passed). `$GW` is the Gateway's load balancer address. For how to read the `$`, `|` and `#` lines, see [Reading the test output](../../README.md#reading-the-test-output).
+
+```
+0. Observability stack and Envoy telemetry config
+
+    # Pods of the add-ons chart (Prometheus, Grafana, Tempo, Loki, Fluent Bit, OTel Collector)
+    $ kubectl -n monitoring get pods -o "custom-columns=POD:.metadata.name,READY:.status.containerStatuses[0].ready"
+    | POD                               READY
+    | fluent-bit-qnj8g                  true
+    | fluent-bit-sfrfh                  true
+    | grafana-8b5cddc9d-jkd27           true
+    | loki-0                            true
+    | otel-collector-559d76b87d-49j6x   true
+    | prometheus-6f566896b5-2xjtr       true
+    | tempo-0                           true
+
+    # Telemetry section of the shared EnvoyProxy (platform component)
+    $ kubectl -n platform get envoyproxy eg-proxy -o 'jsonpath={"tracing: "}{.spec.telemetry.tracing.provider.type}{" -> "}{.spec.telemetry.tracing.provider.backendRefs[0].name}{" sampling "}{.spec.telemetry.tracing.samplingRate}{"%\naccess log sinks: "}{.spec.telemetry.accessLog.settings[0].sinks[*].type}{"\nmetrics: prometheus, virtual-host stats="}{.spec.telemetry.metrics.enableVirtualHostStats}'
+    | tracing: OpenTelemetry -> otel-collector sampling 100%
+    | access log sinks: File OpenTelemetry
+    | metrics: prometheus, virtual-host stats=true
+
+    # Reach Prometheus, Tempo, Loki and Grafana on localhost
+    $ kubectl -n monitoring port-forward svc/prometheus 19090:80 &
+    $ kubectl -n monitoring port-forward svc/tempo 13100:3100 &
+    $ kubectl -n monitoring port-forward svc/loki 13101:3100 &
+    $ kubectl -n monitoring port-forward svc/grafana 13000:80 &
+
+1. Send tagged traffic
+
+    # 20 requests to /anything/obs-12875 and 5 to /status/503?tag=obs-12875
+    $ for i in 1..20: curl https://obs.api-gateway.demo/anything/obs-12875
+    $ for i in 1..5: curl "https://obs.api-gateway.demo/status/503?tag=obs-12875"
+
+    # a traffic generator in obs-demo also sends about 5 requests/s all the time
+
+2. Metrics (Prometheus scrapes Envoy's :19001/stats/prometheus)
+
+    # Both Envoy pods of the shared Gateway are scrape targets
+    $ curl -s localhost:19090/api/v1/targets | jq '.data.activeTargets[] | select(.labels.pod|test("^eg-[^l]"))'
+    | eg-7df8dbd96b-qhzfk up
+    | eg-7df8dbd96b-gbt85 up
+  PASS Envoy targets up (got 2)
+
+    # Request rate per status class for the obs-demo route
+    $ curl -s localhost:19090/api/v1/query --data-urlencode 'query=sum by (envoy_response_code_class) (rate(envoy_cluster_upstream_rq_xx{envoy_cluster_name=~"httproute/obs-demo/.*"}[1m]))'
+    | 2xx 5.78 req/s
+    | 4xx 0.69 req/s
+    | 5xx 0.89 req/s
+  PASS 2xx and 5xx series present (got 2xx 5xx)
+    | p95 = 372.5127551020406 ms
+  PASS latency histogram has data (got yes)
+
+3. Traces (Envoy -> OTLP -> OTel Collector -> Tempo)
+
+    # Search Tempo with TraceQL for this run's requests (retried while Tempo ingests)
+    $ curl -s localhost:13100/api/search --data-urlencode 'q={ span.http.url =~ ".*obs-12875.*" }'
+    | b750a2bab16c4cd907739f0c2286bbbb eg.platform ingress 1ms
+    | 71e421523b8eb393048e0176b085096a eg.platform ingress 0ms
+    | 32ee6e831bcd1de2c62883b5a3418e1a eg.platform ingress 0ms
+    | ... 25 traces
+  PASS traces found for the tagged requests (got yes)
+
+    # Fetch one trace: span attributes recorded by Envoy
+    $ curl -s localhost:13100/api/traces/b750a2bab16c4cd907739f0c2286bbbb
+    | {"http.method":"GET","http.url":"https://obs.api-gateway.demo/status/503?tag=obs-12875","http.status_code":"503","http.protocol":"HTTP/1.1","upstream_cluster":"httproute/obs-demo/httpbin/rule/0","k8s.cluster.name":"apigw-demo"}
+  PASS span carries the upstream cluster (got httproute/obs-demo/httpbin/rule/0)
+
+4. Access logs (Envoy -> OTLP -> OTel Collector -> Loki)
+
+    # LogQL query for this run's requests
+    $ curl -s localhost:13101/loki/api/v1/query_range --data-urlencode 'query={exporter="OTLP", service_name="envoy"} | x_envoy_origin_path="/anything/obs-12875"'
+    | {"response_code":"200","method":"GET","x_envoy_origin_path":"/anything/obs-12875","protocol":"HTTP/2","duration":"0","upstream_host":"172.20.31.44:8080","trace_id":"d306c2ccf0a30dc6c52dd781fe796d1b"}
+  PASS 20 access-log entries in Loki (got 20)
+  PASS log's trace_id found in Tempo (got 200)
+
+5. Grafana: the running dashboard
+
+    # Dashboards provisioned in Grafana (lab dashboard + Envoy Gateway's own)
+    $ curl -s -u admin:$PW "localhost:13000/api/search?query="
+    | labs / API Gateway labs (Envoy Gateway)
+    | envoy-gateway / Envoy Clusters
+    | envoy-gateway / Envoy Gateway Global
+    | envoy-gateway / Envoy Global
+    | envoy-gateway / Global Ratelimit
+    | envoy-gateway / Resources Monitor
+  PASS lab dashboard present (got yes)
+  PASS prometheus data source (got OK)
+  PASS tempo data source (got OK)
+  PASS loki data source (got OK)
+
+    # Every Prometheus panel query of the lab dashboard returns data (namespace=obs-demo)
+    $ curl -s localhost:13000/api/dashboards/uid/api-gateway-labs | jq '.dashboard.panels[].targets[].expr'
+    | Requests / s                                   1 series
+    | 5xx ratio                                      1 series
+    | p95 latency                                    1 series
+    | Active client connections                      1 series
+    | Healthy endpoints                              1 series
+    | Envoy replicas up                              1 series
+    | Requests / s by route (all namespaces)         28 series
+    | Responses by status class ($namespace)         3 series
+    | Upstream latency percentiles ($namespace)      1 series
+    | Upstream latency percentiles ($namespace)      1 series
+    | Upstream latency percentiles ($namespace)      1 series
+    | Requests / s per Envoy pod                     3 series
+  PASS Prometheus panels with data (got 0 empty)
+  PASS anonymous users can view, not edit (got 200 403)
+
+    # open it: kubectl -n monitoring port-forward svc/grafana 3000:80, then http://localhost:3000/d/api-gateway-labs
+
+13 passed, 0 failed
+```
+
+## Notes
+
+- **Custom access-log settings replace the default log.** Once `accessLog.settings` is set, Envoy Gateway writes only the sinks listed there. The `File` sink keeps the stdout JSON log, which scenarios 04 and 15 read.
+- **Sampling.** `samplingRate: 100` traces every request, which suits a demo. In production, use a small rate or `samplingFraction` (for example 1/1000), or the collector's tail sampling.
+- **Envoy pod metrics need no ServiceMonitor.** Envoy Gateway annotates the Envoy pods for Prometheus scraping, and the add-ons Prometheus uses those annotations.
+  With the Prometheus Operator, add a PodMonitor for port `metrics` (19001).
+- **OTLP metrics are optional.** `telemetry.metrics.sinks` can push metrics to the collector too. Here Prometheus scrapes them, as in Envoy Gateway's metrics task.
+- **Control-plane metrics.** The `Envoy Gateway Global` dashboard shows the controller itself: xDS pushes, watched resources, status updates.
+- **The chart's defaults expose everything.** Without [`addons-values.yaml`](addons-values.yaml), the chart creates public load balancers for Grafana (with anonymous Admin), Prometheus and Tempo.
+
+## Clean up
+
+```bash
+kubectl delete -f scenarios/16-observability/app.yaml
+# telemetry: comment out the 16-observability component in scenarios/00-quickstart/kustomization.yaml, then
+kubectl apply -k scenarios/00-quickstart
+helm -n monitoring uninstall eg-addons && kubectl delete namespace monitoring
+```

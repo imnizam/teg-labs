@@ -1,0 +1,34 @@
+# Scenario 23 (platform team): an Envoy cluster named "keycloak" on Gateway
+# platform/eg, so the composer token-exchange filter can call Keycloak's token
+# endpoint. Private: Keycloak is not published on the Gateway (same pattern as
+# 21-openfga-authz/platform/openfga-cluster.yaml).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyPatchPolicy
+metadata:
+  name: keycloak-cluster
+  namespace: platform
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: eg
+  type: JSONPatch
+  jsonPatches:
+    - type: type.googleapis.com/envoy.config.cluster.v3.Cluster
+      name: keycloak
+      operation:
+        op: add
+        path: ""
+        value:
+          name: keycloak
+          type: STRICT_DNS
+          connect_timeout: 2s
+          load_assignment:
+            cluster_name: keycloak
+            endpoints:
+              - lb_endpoints:
+                  - endpoint:
+                      address:
+                        socket_address:
+                          address: keycloak.keycloak.svc.cluster.local
+                          port_value: 8080

@@ -1,0 +1,124 @@
+# Scenario 18 - Authorization with OPA / Rego inside Envoy (application team).
+#
+# The composer "opa" filter (built into TEG's Envoy) evaluates a Rego policy for
+# every request, in-process: no OPA server, no ext_authz round trip. The policy
+# here is inline in the EnvoyExtensionPolicy; it could also be a file delivered by
+# TEG auto-mount (see scenario 17).
+#
+# Identity comes from headers for the demo (x-subject, x-role). In production put JWT
+# validation in front (scenario 03) and read the claims Envoy forwards as headers.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: opa-demo
+  labels:
+    shared-gateway-access: "true"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: echo
+  namespace: opa-demo
+spec:
+  selector: {app: echo}
+  ports: [{name: http, port: 3000, targetPort: 3000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: echo
+  namespace: opa-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: echo}
+  template:
+    metadata:
+      labels: {app: echo}
+    spec:
+      containers:
+        - name: echo
+          image: registry.k8s.io/gateway-api/conformance/echo-basic:v0.1.0
+          ports: [{containerPort: 3000}]
+          env:
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: orders
+  namespace: opa-demo
+spec:
+  parentRefs: [{name: eg, namespace: platform, sectionName: https}]
+  hostnames: [opa.api-gateway.demo]
+  rules:
+    - backendRefs: [{name: echo, port: 3000}]
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: opa-authz
+  namespace: opa-demo
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders}
+  dynamicModule:
+    - name: composer
+      filterName: opa
+      config:
+        decision_path: envoy.authz.decision
+        with_body: true          # JSON request bodies are available as input.body
+        fail_open: false         # policy errors deny the request
+        policies:
+          - inline: |
+              package envoy.authz
+
+              import rego.v1
+
+              http := input.attributes.request.http
+              user := object.get(http.headers, "x-subject", "")
+              role := object.get(http.headers, "x-role", "viewer")
+
+              # Public endpoint: no identity needed.
+              allow if input.parsed_path == ["health"]
+
+              # Anyone identified may read orders.
+              allow if {
+                user != ""
+                http.method == "GET"
+                input.parsed_path[0] == "orders"
+              }
+
+              # Clerks and managers may create orders; only managers above 1000.
+              allow if {
+                user != ""
+                http.method == "POST"
+                input.parsed_path == ["orders"]
+                role in {"clerk", "manager"}
+                object.get(input, ["body", "amount"], 0) <= 1000
+              }
+              allow if {
+                user != ""
+                http.method == "POST"
+                input.parsed_path == ["orders"]
+                role == "manager"
+              }
+
+              # Only admins may delete.
+              allow if {
+                user != ""
+                http.method == "DELETE"
+                input.parsed_path[0] == "orders"
+                role == "admin"
+              }
+
+              # Decision object: status, body and headers of the reply.
+              default decision := {"allowed": false, "http_status": 403, "body": "Forbidden by policy\n", "headers": {"x-authz-reason": "role-not-allowed"}}
+
+              decision := {"allowed": true, "headers": {"x-authz-user": user}} if allow
+
+              decision := {"allowed": false, "http_status": 401, "body": "Who are you? Send x-subject\n", "headers": {"x-authz-reason": "no-identity"}} if {
+                not allow
+                user == ""
+              }

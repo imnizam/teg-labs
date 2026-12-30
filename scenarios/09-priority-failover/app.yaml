@@ -1,0 +1,162 @@
+# Scenario 09 - priority-based failover (application team).
+# Host failover.api-gateway.demo on the shared Gateway's https listener.
+#
+# Three backend tiers behind one route rule:
+#   primary   (priority 0, 2 pods)  gets all traffic while it has healthy endpoints
+#   secondary (priority 1, 1 pod)   used only when primary is unavailable
+#   tertiary  (priority 2, 1 pod)   used only when primary and secondary are unavailable
+#
+# Priorities are set per backendRef with Envoy Gateway's HTTPRouteFilter
+# "backendPriority" (no Backend API needed). Health checks mark failing
+# endpoints unhealthy, so failover also happens when pods misbehave, not only
+# when they disappear (Kubernetes removing them from the Service).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: failover-demo
+  labels:
+    shared-gateway-access: "true"
+---
+apiVersion: v1
+kind: Service
+metadata: {name: primary, namespace: failover-demo}
+spec:
+  selector: {app: primary}
+  ports: [{name: http, port: 3000, targetPort: 3000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: primary, namespace: failover-demo}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: primary}
+  template:
+    metadata:
+      labels: {app: primary}
+    spec:
+      containers:
+        - name: echo
+          image: registry.k8s.io/gateway-api/conformance/echo-basic:v0.1.0
+          ports: [{containerPort: 3000}]
+          env:
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: secondary, namespace: failover-demo}
+spec:
+  selector: {app: secondary}
+  ports: [{name: http, port: 3000, targetPort: 3000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: secondary, namespace: failover-demo}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: secondary}
+  template:
+    metadata:
+      labels: {app: secondary}
+    spec:
+      containers:
+        - name: echo
+          image: registry.k8s.io/gateway-api/conformance/echo-basic:v0.1.0
+          ports: [{containerPort: 3000}]
+          env:
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: tertiary, namespace: failover-demo}
+spec:
+  selector: {app: tertiary}
+  ports: [{name: http, port: 3000, targetPort: 3000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: tertiary, namespace: failover-demo}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: tertiary}
+  template:
+    metadata:
+      labels: {app: tertiary}
+    spec:
+      containers:
+        - name: echo
+          image: registry.k8s.io/gateway-api/conformance/echo-basic:v0.1.0
+          ports: [{containerPort: 3000}]
+          env:
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: HTTPRouteFilter
+metadata: {name: priority-1, namespace: failover-demo}
+spec:
+  backendPriority: 1
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: HTTPRouteFilter
+metadata: {name: priority-2, namespace: failover-demo}
+spec:
+  backendPriority: 2
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: failover, namespace: failover-demo}
+spec:
+  parentRefs: [{name: eg, namespace: platform, sectionName: https}]
+  hostnames: [failover.api-gateway.demo]
+  rules:
+    - backendRefs:
+        - name: primary           # no filter = priority 0 (highest)
+          port: 3000
+        - name: secondary
+          port: 3000
+          filters:
+            - type: ExtensionRef
+              extensionRef: {group: gateway.envoyproxy.io, kind: HTTPRouteFilter, name: priority-1}
+        - name: tertiary
+          port: 3000
+          filters:
+            - type: ExtensionRef
+              extensionRef: {group: gateway.envoyproxy.io, kind: HTTPRouteFilter, name: priority-2}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata: {name: failover-health, namespace: failover-demo}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: failover}
+  healthCheck:
+    # Active: Envoy probes every endpoint itself, so a broken endpoint is taken
+    # out of rotation even when no client traffic hits it.
+    active:
+      type: HTTP
+      http:
+        path: /
+        expectedStatuses: [200]
+      interval: 2s
+      timeout: 1s
+      unhealthyThreshold: 2
+      healthyThreshold: 1
+    # Passive: also eject endpoints that fail real requests between probes.
+    passive:
+      consecutive5XxErrors: 2
+      consecutiveGatewayErrors: 2
+      interval: 2s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 100
+  # Retry on connection failure so a request that hits a dead endpoint before
+  # the health check notices is served by another endpoint instead of failing.
+  retry:
+    numRetries: 2
+    retryOn:
+      triggers: [connect-failure, retriable-status-codes]
+      httpStatusCodes: [503]

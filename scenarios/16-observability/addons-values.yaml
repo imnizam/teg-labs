@@ -1,0 +1,63 @@
+# Overrides for Envoy Gateway's add-ons chart (oci://docker.io/envoyproxy/gateway-addons-helm).
+# The chart's defaults are meant for a laptop cluster: Grafana, Prometheus and
+# Tempo as public LoadBalancers and Grafana with anonymous Admin access. Here
+# everything stays inside the cluster (reach it with kubectl port-forward) and
+# Grafana has a random admin password (set by install-addons.sh).
+
+grafana:
+  service:
+    type: ClusterIP
+  # Same data sources as the chart, with fixed UIDs (the lab dashboard refers to
+  # them) and links between them: log line -> trace, trace -> logs.
+  # "$$" is a literal "$" in Grafana provisioning files.
+  datasources:
+    datasources.yaml:
+      apiVersion: 1
+      datasources:
+        - {name: Prometheus, uid: prometheus, type: prometheus, url: "http://prometheus", isDefault: true}
+        - name: Tempo
+          uid: tempo
+          type: tempo
+          url: http://tempo:3100
+          jsonData:
+            tracesToLogsV2:
+              datasourceUid: loki
+              customQuery: true
+              query: '{exporter="OTLP"} | trace_id="$${__trace.traceId}"'
+        - name: Loki
+          uid: loki
+          type: loki
+          url: http://loki:3100
+          jsonData:
+            derivedFields:
+              - {name: trace_id, matcherType: label, matcherRegex: trace_id, datasourceUid: tempo, url: "$${__value.raw}"}
+  # The chart's dashboard folder plus one for this lab (ConfigMap created by install-addons.sh).
+  dashboardProviders:
+    dashboardproviders.yaml:
+      apiVersion: 1
+      providers:
+        - {name: envoy-gateway, orgId: 1, folder: envoy-gateway, type: file, disableDeletion: false, editable: true,
+           options: {path: /var/lib/grafana/dashboards/envoy-gateway}}
+        - {name: labs, orgId: 1, folder: labs, type: file, disableDeletion: false, editable: true,
+           options: {path: /var/lib/grafana/dashboards/labs}}
+  dashboardsConfigMaps:
+    envoy-gateway: grafana-dashboards
+    labs: grafana-dashboards-labs
+  env:
+    GF_AUTH_ANONYMOUS_ENABLED: "true"
+    GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer      # dashboards open without login; editing needs admin
+    GF_AUTH_BASIC_ENABLED: "true"           # lets the test (and you) use the admin login
+
+prometheus:
+  server:
+    service:
+      type: ClusterIP
+
+tempo:
+  service:
+    type: ClusterIP
+
+# Off by default in the chart: receives Envoy's traces and access logs over OTLP
+# and forwards them to Tempo and Loki.
+opentelemetry-collector:
+  enabled: true

@@ -1,0 +1,4 @@
+# Generated certificates and private keys (00-quickstart, 12-mtls, 24-jwe-decrypt): never commit
+certs/
+*.key
+*.pem

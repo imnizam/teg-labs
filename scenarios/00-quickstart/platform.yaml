@@ -1,0 +1,103 @@
+# Platform team: shared Gateway infrastructure.
+# Apply once; every use case attaches its own HTTPRoutes to this Gateway.
+#
+# GatewayClass: "teg", created by the TEG Helm chart (teg-installation/). It points
+# at EnvoyProxy envoy-gateway-system/teg-envoy-proxy, which sets the enterprise Envoy
+# image. The fleet-wide config (ConfigMap envoy-gateway-system/envoy-gateway-config)
+# adds the registry pull secret and the "composer" dynamic module (Coraza WAF and the
+# Built On Envoy extensions used by scenarios 04, 17, 18, 19, 20).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform
+---
+# Settings for the Envoy proxy of Gateway platform/eg: replica placement and
+# the AWS load balancer in front of it (read by the AWS Load Balancer Controller).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: eg-proxy
+  namespace: platform
+spec:
+  # Merge these settings on top of the GatewayClass EnvoyProxy (teg-envoy-proxy) and
+  # TEG's fleet defaults instead of replacing them: that keeps the enterprise Envoy
+  # image, the pull secret and the composer dynamic module.
+  mergeType: StrategicMerge
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        # One Envoy per zone: needed for zone-aware routing and survives a zone outage.
+        replicas: 2
+        # Empty lists on purpose: the feature components listed in
+        # kustomization.yaml append to them.
+        container:
+          env: []
+          volumeMounts: []
+        pod:
+          volumes: []
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: topology.kubernetes.io/zone
+              whenUnsatisfiable: ScheduleAnyway
+              labelSelector:
+                matchLabels:
+                  gateway.envoyproxy.io/owning-gateway-name: eg
+                  gateway.envoyproxy.io/owning-gateway-namespace: platform
+      envoyService:
+        type: LoadBalancer
+        annotations:
+          # NLB managed by the AWS Load Balancer Controller
+          service.beta.kubernetes.io/aws-load-balancer-type: external
+          # Public NLB (the controller's default is internal)
+          service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+          # Register Envoy pod IPs directly as targets
+          service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+          # Spread traffic across targets in all AZs
+          service.beta.kubernetes.io/aws-load-balancer-attributes: load_balancing.cross_zone.enabled=true
+          # Keep the real client IP as the source address seen by Envoy
+          # (needed for client-IP based routing, rate limiting and allow-lists)
+          service.beta.kubernetes.io/aws-load-balancer-target-group-attributes: preserve_client_ip.enabled=true
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: eg
+  namespace: platform
+spec:
+  gatewayClassName: teg
+  # Attach the EnvoyProxy above (must be in the Gateway's namespace).
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: eg-proxy
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      # Only namespaces labelled shared-gateway-access=true can attach routes.
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              shared-gateway-access: "true"
+    # HTTPS for every *.api-gateway.demo use case. TLS terminates here at the
+    # Gateway; backends receive plain HTTP. Secret created by ./certs.sh.
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: "*.api-gateway.demo"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            group: ""
+            name: api-gateway-demo-tls
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              shared-gateway-access: "true"

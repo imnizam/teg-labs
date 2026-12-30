@@ -1,0 +1,63 @@
+# Scenario 06 - add, set and remove request and response headers (application team).
+# Host headers.api-gateway.demo on the shared Gateway's https listener.
+# Backend: go-httpbin. /headers echoes the request headers it received;
+# /response-headers?Name=value makes it send arbitrary response headers.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: headers-demo
+  labels:
+    shared-gateway-access: "true"
+---
+apiVersion: v1
+kind: Service
+metadata: {name: httpbin, namespace: headers-demo}
+spec:
+  selector: {app: httpbin}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: httpbin, namespace: headers-demo}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: httpbin}
+  template:
+    metadata:
+      labels: {app: httpbin}
+    spec:
+      containers:
+        - name: httpbin
+          image: mccutchen/go-httpbin:2.26.0
+          ports: [{containerPort: 8080}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: headers, namespace: headers-demo}
+spec:
+  parentRefs: [{name: eg, namespace: platform, sectionName: https}]
+  hostnames: [headers.api-gateway.demo]
+  rules:
+    - backendRefs: [{name: httpbin, port: 8080}]
+      filters:
+        # Request headers: applied before the request is sent to the backend.
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            add:      # appended (existing values are kept)
+              - {name: X-Gateway, value: envoy-gateway}
+            set:      # overwritten (whatever the client sent is replaced)
+              - {name: X-Tenant, value: acme}
+            remove:   # stripped before reaching the backend
+              - X-Debug
+              - X-Internal-Token
+        # Response headers: applied before the response goes back to the client.
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            add:
+              - {name: Strict-Transport-Security, value: "max-age=31536000; includeSubDomains"}
+            set:
+              - {name: X-Frame-Options, value: DENY}
+            remove:   # hide implementation details leaked by the backend
+              - X-Powered-By
+              - X-Backend-Version

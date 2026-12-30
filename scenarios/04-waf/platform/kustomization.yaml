@@ -1,0 +1,14 @@
+# Platform component for scenario 04: Gateway "eg-waf" protected by TEG's
+# built-in Coraza WAF (ExtendedSecurityPolicy). Owned by the platform team.
+# Enabled in scenarios/00-quickstart/kustomization.yaml:
+#   kubectl apply -k scenarios/00-quickstart
+#
+# Why a Gateway of its own: an ExtendedSecurityPolicy attaches to a whole Gateway.
+# TEG v1.10 rejects sectionName ("this policy does not yet support the sectionName
+# field"), so it can't be limited to one listener of the shared Gateway eg, and
+# the WAF would then inspect every scenario's traffic. A dedicated Gateway (and NLB)
+# keeps it to waf.api-gateway.demo.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - waf-gateway.yaml

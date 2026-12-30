@@ -1,0 +1,173 @@
+# Scenario 25 - AI gateway: model routing, token metrics, token-based rate limits (application team).
+#
+# The composer "llm-proxy" filter (built into TEG's Envoy) reads OpenAI- and
+# Anthropic-style requests and responses. Here it:
+#  - copies the "model" field of the JSON body into the x-ai-model header and
+#    re-runs route selection, so the route can send each model to its own backend;
+#  - records token usage from the response (Envoy stats llm_proxy_*, and dynamic
+#    metadata io.builtonenvoy.llm-proxy);
+#  - feeds that token count to TEG's global rate limiter: each caller gets a budget
+#    of tokens per minute, not of requests.
+# The two "LLM" backends are a small mock of the OpenAI Chat Completions API
+# (mock-llm.py), so no API key or external service is needed.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ai-demo
+  labels:
+    shared-gateway-access: "true"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mock-llm
+  namespace: ai-demo
+data:
+  mock-llm.py: |
+    # Minimal OpenAI Chat Completions mock: answers every POST /v1/chat/completions
+    # with a fixed reply and a usage block (prompt tokens = words in the messages,
+    # completion tokens = 20). MODEL_FAMILY says which backend answered.
+    import json, os
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            req = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
+            prompt = sum(len(str(m.get("content", "")).split()) for m in req.get("messages", []))
+            body = json.dumps({
+                "id": "chatcmpl-demo", "object": "chat.completion", "model": req.get("model", ""),
+                "choices": [{"index": 0, "finish_reason": "stop",
+                             "message": {"role": "assistant", "content": "Hello from " + os.environ["MODEL_FAMILY"]}}],
+                "usage": {"prompt_tokens": prompt, "completion_tokens": 20, "total_tokens": prompt + 20},
+            }).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("x-served-by", os.environ["MODEL_FAMILY"])
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *a): pass
+
+    HTTPServer(("", 8080), H).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-fast
+  namespace: ai-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: llm-fast}
+  template:
+    metadata:
+      labels: {app: llm-fast}
+    spec:
+      containers:
+        - name: llm
+          image: python:3.13-alpine
+          command: [python, /app/mock-llm.py]
+          env: [{name: MODEL_FAMILY, value: fast}]
+          ports: [{containerPort: 8080}]
+          volumeMounts: [{name: app, mountPath: /app}]
+      volumes: [{name: app, configMap: {name: mock-llm}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-smart
+  namespace: ai-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: llm-smart}
+  template:
+    metadata:
+      labels: {app: llm-smart}
+    spec:
+      containers:
+        - name: llm
+          image: python:3.13-alpine
+          command: [python, /app/mock-llm.py]
+          env: [{name: MODEL_FAMILY, value: smart}]
+          ports: [{containerPort: 8080}]
+          volumeMounts: [{name: app, mountPath: /app}]
+      volumes: [{name: app, configMap: {name: mock-llm}}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: llm-fast
+  namespace: ai-demo
+spec:
+  selector: {app: llm-fast}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: llm-smart
+  namespace: ai-demo
+spec:
+  selector: {app: llm-smart}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: llm
+  namespace: ai-demo
+spec:
+  parentRefs: [{name: eg, namespace: platform, sectionName: https}]
+  hostnames: [ai.api-gateway.demo]
+  rules:
+    # x-ai-model is set by llm-proxy from the request body's "model" field.
+    - matches:
+        - path: {type: PathPrefix, value: /v1/chat/completions}
+          headers: [{name: x-ai-model, value: smart-model}]
+      backendRefs: [{name: llm-smart, port: 8080}]
+    - matches:
+        - path: {type: PathPrefix, value: /v1/chat/completions}
+      backendRefs: [{name: llm-fast, port: 8080}]
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: llm-proxy
+  namespace: ai-demo
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: llm}
+  dynamicModule:
+    - name: composer
+      filterName: llm-proxy
+      config:
+        llm_model_header: x-ai-model   # model from the body -> header, for route matching
+        clear_route_cache: true        # pick the route again after setting the header
+---
+# Token budget: 200 tokens per minute per x-api-key value. Each response's
+# total_tokens (from llm-proxy's metadata) is charged to the caller's bucket.
+# The rate limiter keys its buckets per route rule as well, so each model rule
+# above has its own 200-token budget per key (tested). The request that crosses
+# the limit is still served (its cost is only known from the response); the
+# next one gets 429.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: token-budget
+  namespace: ai-demo
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: llm}
+  rateLimit:
+    type: Global
+    global:
+      rules:
+        - clientSelectors:
+            - headers: [{name: x-api-key, type: Distinct}]
+          limit: {requests: 200, unit: Minute}
+          cost:
+            request: {from: Number, number: 0}     # don't charge on the way in
+            response:
+              from: Metadata
+              metadata: {namespace: io.builtonenvoy.llm-proxy, key: total_tokens}

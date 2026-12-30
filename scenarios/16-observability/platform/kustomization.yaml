@@ -1,0 +1,49 @@
+# Platform component for scenario 16: Envoy telemetry for the shared Gateway.
+# Enabled in scenarios/00-quickstart/kustomization.yaml:
+#   kubectl apply -k scenarios/00-quickstart
+# Prerequisite: ../install-addons.sh (OpenTelemetry Collector in "monitoring").
+#
+#  - Metrics:  Prometheus format on every Envoy pod (:19001/stats/prometheus,
+#              scraped by Prometheus through pod annotations). On by default;
+#              virtual-host stats added.
+#  - Logs:     access logs to stdout (JSON, as before) AND over OTLP to the
+#              collector, which stores them in Loki.
+#  - Traces:   every request (100 % sampling, demo setting) over OTLP to the
+#              collector, which stores them in Tempo.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: eg-proxy
+    patch: |-
+      - op: add
+        path: /spec/telemetry
+        value:
+          metrics:
+            prometheus: {}
+            enableVirtualHostStats: true
+          accessLog:
+            settings:
+              - sinks:
+                  - type: File
+                    file:
+                      path: /dev/stdout
+                  - type: OpenTelemetry
+                    openTelemetry:
+                      backendRefs:
+                        - {name: otel-collector, namespace: monitoring, port: 4317}
+                      resources:
+                        k8s.cluster.name: apigw-demo
+          tracing:
+            samplingRate: 100
+            provider:
+              type: OpenTelemetry
+              backendRefs:
+                - {name: otel-collector, namespace: monitoring, port: 4317}
+            customTags:
+              k8s.cluster.name:
+                type: Literal
+                literal:
+                  value: apigw-demo

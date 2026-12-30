@@ -1,0 +1,12 @@
+# Platform component for scenario 14: a second, layer-4 Gateway "eg-l4" with its
+# own Envoy deployment and its own NLB, for raw TCP and UDP traffic.
+# Enabled in scenarios/00-quickstart/kustomization.yaml:
+#   kubectl apply -k scenarios/00-quickstart
+#
+# Why a separate Gateway: the NLB health-checks UDP target groups with an HTTP
+# probe on Envoy's readiness port. Keeping L4 on its own Gateway and NLB means
+# experiments here can't disturb the shared HTTPS Gateway.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - l4-gateway.yaml

@@ -1,0 +1,147 @@
+# Scenario 07 - circuit breaker and outlier detection (application team).
+# Host resilience.api-gateway.demo on the shared Gateway's https listener.
+#
+#   /cb        -> echo     circuit breaker: max 5 parallel requests, no queue
+#   /outlier   -> flaky    passive health check (outlier detection)
+#   /baseline  -> flaky    same backend, no policy (for comparison)
+#
+# "flaky" = 3 healthy pods + 1 broken pod. The broken pod is Ready but its
+# process listens on the wrong port, so every connection to it is refused.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: resilience-demo
+  labels:
+    shared-gateway-access: "true"
+---
+apiVersion: v1
+kind: Service
+metadata: {name: echo, namespace: resilience-demo}
+spec:
+  selector: {app: echo}
+  ports: [{name: http, port: 3000, targetPort: 3000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: echo, namespace: resilience-demo}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: echo}
+  template:
+    metadata:
+      labels: {app: echo}
+    spec:
+      containers:
+        - name: echo
+          image: registry.k8s.io/gateway-api/conformance/echo-basic:v0.1.0
+          ports: [{containerPort: 3000}]
+          env:
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: flaky, namespace: resilience-demo}
+spec:
+  selector: {app: flaky}
+  ports: [{name: http, port: 3000, targetPort: 3000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: flaky-good, namespace: resilience-demo}
+spec:
+  replicas: 3
+  selector:
+    matchLabels: {app: flaky, health: good}
+  template:
+    metadata:
+      labels: {app: flaky, health: good}
+    spec:
+      containers:
+        - name: echo
+          image: registry.k8s.io/gateway-api/conformance/echo-basic:v0.1.0
+          ports: [{containerPort: 3000}]
+          env:
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: flaky-bad, namespace: resilience-demo}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: flaky, health: bad}
+  template:
+    metadata:
+      labels: {app: flaky, health: bad}
+    spec:
+      containers:
+        - name: echo
+          image: registry.k8s.io/gateway-api/conformance/echo-basic:v0.1.0
+          ports: [{containerPort: 3000}]
+          env:
+            - {name: HTTP_PORT, value: "5000"}   # listens on 5000; the Service sends to 3000
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: cb, namespace: resilience-demo}
+spec:
+  parentRefs: [{name: eg, namespace: platform, sectionName: https}]
+  hostnames: [resilience.api-gateway.demo]
+  rules:
+    - matches: [{path: {type: PathPrefix, value: /cb}}]
+      backendRefs: [{name: echo, port: 3000}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: outlier, namespace: resilience-demo}
+spec:
+  parentRefs: [{name: eg, namespace: platform, sectionName: https}]
+  hostnames: [resilience.api-gateway.demo]
+  rules:
+    - matches: [{path: {type: PathPrefix, value: /outlier}}]
+      backendRefs: [{name: flaky, port: 3000}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: baseline, namespace: resilience-demo}
+spec:
+  parentRefs: [{name: eg, namespace: platform, sectionName: https}]
+  hostnames: [resilience.api-gateway.demo]
+  rules:
+    - matches: [{path: {type: PathPrefix, value: /baseline}}]
+      backendRefs: [{name: flaky, port: 3000}]
+---
+# Circuit breaker: at most 5 requests in flight to the backend.
+# Request 6+ fails fast with 503 instead of piling onto a slow backend.
+# (Don't set maxPendingRequests: 0 - with HTTP/1.1 upstreams every request
+# briefly waits in the pending queue while its connection opens, so 0 rejects all.)
+# Thresholds are per Envoy replica (counters are not shared between replicas).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata: {name: circuit-breaker, namespace: resilience-demo}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: cb}
+  circuitBreaker:
+    maxParallelRequests: 5
+---
+# Outlier detection: an endpoint with 3 consecutive 5xx/connect errors is
+# ejected from the pool for 60 s (doubling on repeat ejections).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata: {name: outlier-detection, namespace: resilience-demo}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: outlier}
+  healthCheck:
+    passive:
+      consecutive5XxErrors: 3
+      consecutiveGatewayErrors: 3
+      interval: 2s
+      baseEjectionTime: 60s
+      maxEjectionPercent: 50

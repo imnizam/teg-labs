@@ -1,0 +1,107 @@
+# Scenario 14 - raw TCP and UDP through the Gateway (application team).
+#
+#   <eg-l4 NLB>:9000/tcp  TCPRoute -> echo-l4 :9000 (TCP echo)
+#   <eg-l4 NLB>:9001/udp  UDPRoute -> echo-l4 :9001 (UDP echo)
+#
+# No hostnames at layer 4: a listener (port) maps to one route. The backend is
+# a small Python echo server that prefixes every reply with its pod name, so the
+# tests can see load balancing.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: l4-demo
+  labels:
+    shared-gateway-access: "true"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: echo-l4
+  namespace: l4-demo
+data:
+  server.py: |
+    import os, socket, socketserver, threading
+    POD = os.environ.get("POD_NAME", socket.gethostname())
+
+    class TCP(socketserver.StreamRequestHandler):
+        def handle(self):
+            for line in self.rfile:   # one reply per line, until the client closes
+                self.wfile.write(f"{POD} tcp {self.client_address[0]}: ".encode() + line)
+
+    class UDP(socketserver.BaseRequestHandler):
+        def handle(self):
+            data, sock = self.request
+            sock.sendto(f"{POD} udp {self.client_address[0]}: ".encode() + data, self.client_address)
+
+    socketserver.ThreadingTCPServer.allow_reuse_address = True
+    tcp = socketserver.ThreadingTCPServer(("", 9000), TCP)
+    udp = socketserver.ThreadingUDPServer(("", 9001), UDP)
+    threading.Thread(target=udp.serve_forever, daemon=True).start()
+    print(f"{POD}: tcp :9000, udp :9001", flush=True)
+    tcp.serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: echo-l4
+  namespace: l4-demo
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: echo-l4}
+  template:
+    metadata:
+      labels: {app: echo-l4}
+    spec:
+      containers:
+        - name: echo
+          image: python:3.13-alpine
+          command: ["python3", "-u", "/app/server.py"]
+          env:
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+          ports:
+            - {containerPort: 9000, protocol: TCP}
+            - {containerPort: 9001, protocol: UDP}
+          readinessProbe:
+            tcpSocket: {port: 9000}
+            periodSeconds: 5
+          volumeMounts:
+            - {name: app, mountPath: /app}
+      volumes:
+        - name: app
+          configMap: {name: echo-l4}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: echo-l4
+  namespace: l4-demo
+spec:
+  selector: {app: echo-l4}
+  ports:
+    - {name: tcp, port: 9000, targetPort: 9000, protocol: TCP}
+    - {name: udp, port: 9001, targetPort: 9001, protocol: UDP}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TCPRoute
+metadata:
+  name: echo-tcp
+  namespace: l4-demo
+spec:
+  parentRefs:
+    - {name: eg-l4, namespace: platform, sectionName: tcp}
+  rules:
+    - backendRefs:
+        - {name: echo-l4, port: 9000}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: UDPRoute
+metadata:
+  name: echo-udp
+  namespace: l4-demo
+spec:
+  parentRefs:
+    - {name: eg-l4, namespace: platform, sectionName: udp}
+  rules:
+    - backendRefs:
+        - {name: echo-l4, port: 9001}

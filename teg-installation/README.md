@@ -223,6 +223,6 @@ those namespaces need the pull secret (see [Editions](#editions)). If you change
 
 ## Next step
 
-Deploy a Gateway and a backend from [`../scenarios`](../scenarios).
-TEG creates the `teg` GatewayClass, which is linked to the `teg-envoy-proxy` EnvoyProxy.
-The TEG controller also reconciles any GatewayClass that uses the standard Envoy Gateway controller name.
+Run the [quickstart](../scenarios/00-quickstart/README.md) to deploy the shared Gateway `platform/eg` (GatewayClass `teg`) and a sample backend,
+then any of the [scenarios](../README.md#scenarios).
+TEG creates the `teg` GatewayClass, linked to the `teg-envoy-proxy` EnvoyProxy (enterprise image); the quickstart's Gateway uses it and merges its own settings on top.

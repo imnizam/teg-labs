@@ -1,0 +1,138 @@
+# Scenario 10 - load-balancing algorithms: round robin vs least request (application team).
+# Host lb.api-gateway.demo on the shared Gateway's https listener.
+#
+# One Service "backend" with 3 pods: 2 fast (no delay) and 1 slow (1000 ms per request).
+#   /rr  -> RoundRobin    : every pod gets the same share, slow or not
+#   /lr  -> LeastRequest  : new requests go to the pod with fewer requests in flight,
+#                           so the slow pod (whose requests pile up) gets fewer
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lb-demo
+  labels:
+    shared-gateway-access: "true"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: backend-server, namespace: lb-demo}
+data:
+  server.py: |
+    import json, os, socket, time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    DELAY = int(os.environ.get("DELAY_MS", "0")) / 1000.0
+    POD = os.environ.get("POD_NAME", socket.gethostname())
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            time.sleep(DELAY)
+            body = json.dumps({"pod": POD, "delay_ms": int(DELAY * 1000), "path": self.path}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *args):
+            pass
+
+    ThreadingHTTPServer(("", 8080), Handler).serve_forever()
+---
+apiVersion: v1
+kind: Service
+metadata: {name: backend, namespace: lb-demo}
+spec:
+  selector: {app: backend}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: fast, namespace: lb-demo}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: backend, speed: fast}
+  template:
+    metadata:
+      labels: {app: backend, speed: fast}
+    spec:
+      containers:
+        - name: server
+          image: python:3.13-alpine
+          command: ["python", "-u", "/app/server.py"]
+          ports: [{containerPort: 8080}]
+          env:
+            - {name: DELAY_MS, value: "0"}
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+          readinessProbe:
+            tcpSocket: {port: 8080}
+            periodSeconds: 2
+          volumeMounts: [{name: app, mountPath: /app}]
+      volumes:
+        - name: app
+          configMap: {name: backend-server}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: slow, namespace: lb-demo}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: backend, speed: slow}
+  template:
+    metadata:
+      labels: {app: backend, speed: slow}
+    spec:
+      containers:
+        - name: server
+          image: python:3.13-alpine
+          command: ["python", "-u", "/app/server.py"]
+          ports: [{containerPort: 8080}]
+          env:
+            - {name: DELAY_MS, value: "1000"}
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+          readinessProbe:
+            tcpSocket: {port: 8080}
+            periodSeconds: 2
+          volumeMounts: [{name: app, mountPath: /app}]
+      volumes:
+        - name: app
+          configMap: {name: backend-server}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: round-robin, namespace: lb-demo}
+spec:
+  parentRefs: [{name: eg, namespace: platform, sectionName: https}]
+  hostnames: [lb.api-gateway.demo]
+  rules:
+    - matches: [{path: {type: PathPrefix, value: /rr}}]
+      backendRefs: [{name: backend, port: 8080}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: least-request, namespace: lb-demo}
+spec:
+  parentRefs: [{name: eg, namespace: platform, sectionName: https}]
+  hostnames: [lb.api-gateway.demo]
+  rules:
+    - matches: [{path: {type: PathPrefix, value: /lr}}]
+      backendRefs: [{name: backend, port: 8080}]
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata: {name: round-robin, namespace: lb-demo}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: round-robin}
+  loadBalancer:
+    type: RoundRobin
+---
+# LeastRequest is also Envoy Gateway's default when no loadBalancer is set.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata: {name: least-request, namespace: lb-demo}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: least-request}
+  loadBalancer:
+    type: LeastRequest

@@ -1,0 +1,41 @@
+# OpenFGA server for scenario 21 (in-memory store: demo only, data is lost on restart).
+# Private: ClusterIP only. Envoy reaches it through the cluster added by
+# platform/openfga-cluster.yaml; setup.sh reaches it through a port-forward.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openfga
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: openfga
+  namespace: openfga
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: openfga}
+  template:
+    metadata:
+      labels: {app: openfga}
+    spec:
+      containers:
+        - name: openfga
+          image: openfga/openfga:v1.8.0
+          args: [run]
+          env:
+            - {name: OPENFGA_DATASTORE_ENGINE, value: memory}
+            - {name: OPENFGA_PLAYGROUND_ENABLED, value: "false"}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: openfga
+  namespace: openfga
+spec:
+  selector: {app: openfga}
+  ports: [{name: http, port: 8080, targetPort: 8080}]

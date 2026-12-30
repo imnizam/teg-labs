@@ -1,0 +1,136 @@
+# Scenario 17 - OpenAPI request validation (application team + platform namespace).
+#
+# The composer "openapi-validator" filter (built into TEG's Envoy) checks every
+# request against an OpenAPI 3 spec before it reaches the backend: method, path,
+# path/query parameters, headers and JSON body. Requests that don't conform are
+# rejected at the Gateway with 422.
+#
+# The spec reaches Envoy through TEG's auto-mount: a ConfigMap labelled
+# teg.tetrate.io/auto-mount in the Envoy namespace (platform, because proxies run in
+# the Gateway's namespace) is mounted into the targeted Gateway's Envoy pods at
+# /etc/teg/auto-mounts/<configmap>/<key>.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openapi-demo
+  labels:
+    shared-gateway-access: "true"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: petstore-openapi
+  namespace: platform          # Envoy namespace of Gateway platform/eg
+  labels:
+    teg.tetrate.io/auto-mount: "true"
+  annotations:
+    teg.tetrate.io/scope: Gateway
+    teg.tetrate.io/targets: platform/eg
+    teg.tetrate.io/items: openapi.yaml
+data:
+  openapi.yaml: |
+    openapi: 3.0.3
+    info: {title: Pet Store, version: 1.0.0}
+    servers: [{url: "https://openapi.api-gateway.demo"}]
+    paths:
+      /pets:
+        get:
+          parameters:
+            - name: limit
+              in: query
+              required: false
+              schema: {type: integer, minimum: 1, maximum: 100}
+          responses: {"200": {description: list of pets}}
+        post:
+          requestBody:
+            required: true
+            content:
+              application/json:
+                schema:
+                  type: object
+                  required: [name, species]
+                  additionalProperties: false
+                  properties:
+                    name: {type: string, minLength: 1, maxLength: 50}
+                    species: {type: string, enum: [dog, cat, bird]}
+                    age: {type: integer, minimum: 0}
+          responses: {"201": {description: created}}
+      /pets/{petId}:
+        get:
+          parameters:
+            - name: petId
+              in: path
+              required: true
+              schema: {type: integer}
+          responses: {"200": {description: one pet}}
+        delete:
+          parameters:
+            - name: petId
+              in: path
+              required: true
+              schema: {type: integer}
+            - name: x-api-version
+              in: header
+              required: true
+              schema: {type: string, enum: ["2"]}
+          responses: {"204": {description: deleted}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: echo
+  namespace: openapi-demo
+spec:
+  selector: {app: echo}
+  ports: [{name: http, port: 3000, targetPort: 3000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: echo
+  namespace: openapi-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: echo}
+  template:
+    metadata:
+      labels: {app: echo}
+    spec:
+      containers:
+        - name: echo
+          image: registry.k8s.io/gateway-api/conformance/echo-basic:v0.1.0
+          ports: [{containerPort: 3000}]
+          env:
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: petstore
+  namespace: openapi-demo
+spec:
+  parentRefs: [{name: eg, namespace: platform, sectionName: https}]
+  hostnames: [openapi.api-gateway.demo]
+  rules:
+    - backendRefs: [{name: echo, port: 3000}]
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: openapi-validation
+  namespace: openapi-demo
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: petstore}
+  dynamicModule:
+    - name: composer
+      filterName: openapi-validator
+      config:
+        spec:
+          file: /etc/teg/auto-mounts/petstore-openapi/openapi.yaml
+        max_body_bytes: 65536            # larger bodies are rejected with 413
+        deny_response:
+          status: 422
+          headers: {content-type: text/plain}

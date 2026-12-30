@@ -1,0 +1,122 @@
+# Scenario 02 - path, header, session and client-IP based routing (application team).
+# Host tls.api-gateway.demo on the shared Gateway's https listener.
+# Two backend versions: echo-v1 (3 replicas) and echo-v2 (1 replica).
+#
+# CLIENT_IP_REGEX is filled in by ./deploy.sh with your public IP.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: routing-demo
+  labels:
+    shared-gateway-access: "true"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: echo-v1
+  namespace: routing-demo
+spec:
+  selector: {app: echo, version: v1}
+  ports: [{name: http, port: 3000, targetPort: 3000}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: echo-v2
+  namespace: routing-demo
+spec:
+  selector: {app: echo, version: v2}
+  ports: [{name: http, port: 3000, targetPort: 3000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: echo-v1
+  namespace: routing-demo
+spec:
+  replicas: 3
+  selector:
+    matchLabels: {app: echo, version: v1}
+  template:
+    metadata:
+      labels: {app: echo, version: v1}
+    spec:
+      containers:
+        - name: echo
+          image: registry.k8s.io/gateway-api/conformance/echo-basic:v0.1.0
+          ports: [{containerPort: 3000}]
+          env:
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: echo-v2
+  namespace: routing-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: echo, version: v2}
+  template:
+    metadata:
+      labels: {app: echo, version: v2}
+    spec:
+      containers:
+        - name: echo
+          image: registry.k8s.io/gateway-api/conformance/echo-basic:v0.1.0
+          ports: [{containerPort: 3000}]
+          env:
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: routing
+  namespace: routing-demo
+spec:
+  parentRefs:
+    - {name: eg, namespace: platform, sectionName: https}
+  hostnames: [tls.api-gateway.demo]
+  rules:
+    # 1. Path based: /v1/* -> v1, /v2/* -> v2
+    - matches:
+        - path: {type: PathPrefix, value: /v1}
+      backendRefs: [{name: echo-v1, port: 3000}]
+    - matches:
+        - path: {type: PathPrefix, value: /v2}
+      backendRefs: [{name: echo-v2, port: 3000}]
+
+    # 2. Header based: /header with "x-version: v2" -> v2, otherwise v1.
+    #    The rule with the header match is more specific, so it wins.
+    - matches:
+        - path: {type: PathPrefix, value: /header}
+          headers:
+            - {type: Exact, name: x-version, value: v2}
+      backendRefs: [{name: echo-v2, port: 3000}]
+    - matches:
+        - path: {type: PathPrefix, value: /header}
+      backendRefs: [{name: echo-v1, port: 3000}]
+
+    # 3. Session based (sticky sessions): the first response sets a cookie;
+    #    requests carrying it keep going to the same echo-v1 pod.
+    - matches:
+        - path: {type: PathPrefix, value: /session}
+      sessionPersistence:
+        sessionName: routing-session
+        type: Cookie
+        absoluteTimeout: 300s
+      backendRefs: [{name: echo-v1, port: 3000}]
+
+    # 4. Client IP based: requests from CLIENT_IP_REGEX -> v2, everyone else -> v1.
+    #    X-Envoy-External-Address is set by Envoy to the real client IP (the NLB
+    #    preserves it) and overwrites any value the client sends, so it can't be spoofed.
+    - matches:
+        - path: {type: PathPrefix, value: /client-ip}
+          headers:
+            - {type: RegularExpression, name: x-envoy-external-address, value: 'CLIENT_IP_REGEX'}
+      backendRefs: [{name: echo-v2, port: 3000}]
+    - matches:
+        - path: {type: PathPrefix, value: /client-ip}
+      backendRefs: [{name: echo-v1, port: 3000}]

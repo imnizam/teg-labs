@@ -1,0 +1,37 @@
+# Scenario 21 (platform team): an Envoy cluster named "openfga" on Gateway
+# platform/eg, so the composer openfga filter can call the OpenFGA server.
+#
+# Why a patch: a dynamic-module filter names its upstream by Envoy cluster name,
+# and Gateway API only creates clusters for routes. Publishing OpenFGA through a
+# route would expose its API on the Gateway. EnvoyPatchPolicy (enabled by TEG's
+# config: extensionApis.enableEnvoyPatchPolicy) adds a private cluster instead.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyPatchPolicy
+metadata:
+  name: openfga-cluster
+  namespace: platform
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: eg
+  type: JSONPatch
+  jsonPatches:
+    - type: type.googleapis.com/envoy.config.cluster.v3.Cluster
+      name: openfga
+      operation:
+        op: add
+        path: ""
+        value:
+          name: openfga
+          type: STRICT_DNS
+          connect_timeout: 2s
+          load_assignment:
+            cluster_name: openfga
+            endpoints:
+              - lb_endpoints:
+                  - endpoint:
+                      address:
+                        socket_address:
+                          address: openfga.openfga.svc.cluster.local
+                          port_value: 8080

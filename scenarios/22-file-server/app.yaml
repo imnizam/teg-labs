@@ -1,0 +1,115 @@
+# Scenario 22 - Static files served by Envoy itself (application team + platform namespace).
+#
+# The composer "file-server" filter (built into TEG's Envoy) answers requests
+# under /site from files on the Envoy pod's disk: no backend pod for the static
+# part of an app (a status page, an OpenAPI spec, a maintenance page). The files
+# come from a ConfigMap that TEG auto-mount puts into the Envoy pods.
+# Everything else on the host still goes to the API backend.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: files-demo
+  labels:
+    shared-gateway-access: "true"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: site-files
+  namespace: platform          # Envoy namespace of Gateway platform/eg
+  labels:
+    teg.tetrate.io/auto-mount: "true"
+  annotations:
+    teg.tetrate.io/scope: Gateway
+    teg.tetrate.io/targets: platform/eg
+data:
+  index.html: |
+    <!doctype html>
+    <html><head><title>API Gateway Demo</title><link rel="stylesheet" href="style.css"></head>
+    <body><h1>Served by Envoy</h1><p>This page comes from TEG's file-server extension.</p></body></html>
+  style.css: |
+    body { font-family: sans-serif; margin: 2rem; }
+  status.json: |
+    {"status": "ok", "served_by": "envoy file-server"}
+  openapi.yaml: |
+    openapi: 3.0.3
+    info: {title: Files Demo API, version: 1.0.0}
+    paths: {/api/hello: {get: {responses: {"200": {description: hello}}}}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: echo
+  namespace: files-demo
+spec:
+  selector: {app: echo}
+  ports: [{name: http, port: 3000, targetPort: 3000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: echo
+  namespace: files-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: echo}
+  template:
+    metadata:
+      labels: {app: echo}
+    spec:
+      containers:
+        - name: echo
+          image: registry.k8s.io/gateway-api/conformance/echo-basic:v0.1.0
+          ports: [{containerPort: 3000}]
+          env:
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: site
+  namespace: files-demo
+spec:
+  parentRefs: [{name: eg, namespace: platform, sectionName: https}]
+  hostnames: [files.api-gateway.demo]
+  rules:
+    # A backendRef is still required by Gateway API; the filter answers before it is used.
+    - matches: [{path: {type: PathPrefix, value: /site}}]
+      backendRefs: [{name: echo, port: 3000}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: api
+  namespace: files-demo
+spec:
+  parentRefs: [{name: eg, namespace: platform, sectionName: https}]
+  hostnames: [files.api-gateway.demo]
+  rules:
+    - matches: [{path: {type: PathPrefix, value: /api}}]
+      backendRefs: [{name: echo, port: 3000}]
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: file-server
+  namespace: files-demo
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: site}
+  dynamicModule:
+    - name: composer
+      filterName: file-server
+      config:
+        path_mappings:
+          - request_path_prefix: /site
+            file_path_prefix: /etc/teg/auto-mounts/site-files
+        directory_index_files: [index.html]
+        content_types:
+          html: text/html; charset=utf-8
+          css: text/css
+          json: application/json
+          yaml: application/yaml
+        default_content_type: application/octet-stream

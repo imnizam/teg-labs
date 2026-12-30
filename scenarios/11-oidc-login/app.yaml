@@ -1,0 +1,181 @@
+# Scenario 11 - Put an application behind a login page (OIDC, Keycloak).
+#
+# https://oidc.api-gateway.demo/        any logged-in user
+# https://oidc.api-gateway.demo/admin   logged-in users with tier=premium only
+#
+# Envoy runs the OIDC authorization-code flow: a browser without a session is
+# redirected to Keycloak, logs in, comes back to /oauth2/callback, and Envoy
+# swaps the code for tokens and keeps them in cookies. The backend receives the
+# access token (forwardAccessToken), which the jwt provider then validates and
+# turns into x-user / x-tier headers and authorization decisions.
+#
+# Prerequisite: ./keycloak-setup.sh (creates Keycloak and Secret oidc-client-secret).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: oidc-demo
+  labels:
+    shared-gateway-access: "true"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: echo
+  namespace: oidc-demo
+spec:
+  selector: {app: echo}
+  ports:
+    - {name: http, port: 3000, targetPort: 3000}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: echo
+  namespace: oidc-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: echo}
+  template:
+    metadata:
+      labels: {app: echo}
+    spec:
+      containers:
+        - name: echo
+          image: registry.k8s.io/gateway-api/conformance/echo-basic:v0.1.0
+          ports:
+            - containerPort: 3000
+          env:
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+---
+# Everything on the host except /admin (includes /oauth2/callback and /logout,
+# which Envoy's OIDC filter answers itself).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: app
+  namespace: oidc-demo
+spec:
+  parentRefs:
+    - {name: eg, namespace: platform, sectionName: https}
+  hostnames: ["oidc.api-gateway.demo"]
+  rules:
+    - backendRefs:
+        - {name: echo, port: 3000}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: admin
+  namespace: oidc-demo
+spec:
+  parentRefs:
+    - {name: eg, namespace: platform, sectionName: https}
+  hostnames: ["oidc.api-gateway.demo"]
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /admin}
+      backendRefs:
+        - {name: echo, port: 3000}
+---
+# Login for the whole app.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: login
+  namespace: oidc-demo
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: app}
+  oidc:
+    provider:
+      # Issuer = Keycloak's frontend URL (KC_HOSTNAME). The browser reaches it
+      # through kubectl port-forward; Keycloak is not published on the internet.
+      # Giving the endpoints explicitly means Envoy Gateway doesn't need to
+      # fetch the discovery document from that address.
+      issuer: https://login.api-gateway.demo:8443/realms/demo
+      authorizationEndpoint: https://login.api-gateway.demo:8443/realms/demo/protocol/openid-connect/auth
+      endSessionEndpoint: https://login.api-gateway.demo:8443/realms/demo/protocol/openid-connect/logout
+      # Envoy exchanges the code in-cluster.
+      tokenEndpoint: http://keycloak.oidc-idp.svc.cluster.local:8080/realms/demo/protocol/openid-connect/token
+    clientID: oidc-client
+    clientSecret:
+      name: oidc-client-secret          # key "client-secret"
+    redirectURL: https://oidc.api-gateway.demo/oauth2/callback
+    logoutPath: /logout
+    postLogoutRedirect:
+      uri: https://oidc.api-gateway.demo/
+    scopes: [openid, profile, email]
+    # Send "Authorization: Bearer <access token>" upstream (validated by jwt below).
+    forwardAccessToken: true
+    # API clients that already send "Authorization: Bearer ..." skip the login
+    # redirect; the jwt provider still validates their token.
+    passThroughAuthHeader: true
+    # Same cookie names on both policies, so one login covers / and /admin.
+    cookieNames:
+      suffix: oidc-demo
+  jwt:
+    providers:
+      - name: keycloak
+        issuer: https://login.api-gateway.demo:8443/realms/demo
+        audiences: [api-gateway-demo]
+        remoteJWKS:
+          uri: http://keycloak.oidc-idp.svc.cluster.local:8080/realms/demo/protocol/openid-connect/certs
+          # Dev-mode Keycloak makes new signing keys on every restart: refetch quickly.
+          cacheDuration: 60s
+          failedRefetchDuration: 5s
+        claimToHeaders:
+          - {claim: preferred_username, header: x-user}
+          - {claim: tier, header: x-tier}
+---
+# /admin: same login, plus an authorization rule on the tier claim.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: admin-login
+  namespace: oidc-demo
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: admin}
+  oidc:
+    provider:
+      issuer: https://login.api-gateway.demo:8443/realms/demo
+      authorizationEndpoint: https://login.api-gateway.demo:8443/realms/demo/protocol/openid-connect/auth
+      endSessionEndpoint: https://login.api-gateway.demo:8443/realms/demo/protocol/openid-connect/logout
+      tokenEndpoint: http://keycloak.oidc-idp.svc.cluster.local:8080/realms/demo/protocol/openid-connect/token
+    clientID: oidc-client
+    clientSecret:
+      name: oidc-client-secret          # key "client-secret"
+    redirectURL: https://oidc.api-gateway.demo/oauth2/callback
+    logoutPath: /logout
+    postLogoutRedirect:
+      uri: https://oidc.api-gateway.demo/
+    scopes: [openid, profile, email]
+    forwardAccessToken: true
+    passThroughAuthHeader: true
+    cookieNames:
+      suffix: oidc-demo
+  jwt:
+    providers:
+      - name: keycloak
+        issuer: https://login.api-gateway.demo:8443/realms/demo
+        audiences: [api-gateway-demo]
+        remoteJWKS:
+          uri: http://keycloak.oidc-idp.svc.cluster.local:8080/realms/demo/protocol/openid-connect/certs
+          # Dev-mode Keycloak makes new signing keys on every restart: refetch quickly.
+          cacheDuration: 60s
+          failedRefetchDuration: 5s
+        claimToHeaders:
+          - {claim: preferred_username, header: x-user}
+          - {claim: tier, header: x-tier}
+  authorization:
+    defaultAction: Deny
+    rules:
+      - name: premium-only
+        action: Allow
+        principal:
+          jwt:
+            provider: keycloak
+            claims:
+              - {name: tier, values: [premium]}

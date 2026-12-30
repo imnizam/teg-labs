@@ -1,0 +1,155 @@
+# Scenario 20 - Fault injection for chaos testing (application team).
+#
+# From TEG's traffic-management guide: a BackendTrafficPolicy with faultInjection
+# makes Envoy fail or slow down a share of the requests on purpose, without
+# touching the backend. Use it to check how clients cope (timeouts, retries,
+# error handling) before a real outage does it for you.
+#
+# Note: TEG's composer module also contains "dynamic-fault-injection" (latency
+# distributions, load-based faults). It is an upstream (cluster) filter, and
+# Envoy rejects it when attached through an EnvoyExtensionPolicy (listener
+# filter) in TEG v1.10: "Failed to initialize dynamic module". Don't attach it to
+# a shared Gateway: a rejected listener update blocks every later config change.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: chaos-demo
+  labels:
+    shared-gateway-access: "true"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: echo
+  namespace: chaos-demo
+spec:
+  selector: {app: echo}
+  ports: [{name: http, port: 3000, targetPort: 3000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: echo
+  namespace: chaos-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: echo}
+  template:
+    metadata:
+      labels: {app: echo}
+    spec:
+      containers:
+        - name: echo
+          image: registry.k8s.io/gateway-api/conformance/echo-basic:v0.1.0
+          ports: [{containerPort: 3000}]
+          env:
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+---
+# One route per fault, so each policy targets exactly one path.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: abort
+  namespace: chaos-demo
+spec:
+  parentRefs: [{name: eg, namespace: platform, sectionName: https}]
+  hostnames: [chaos.api-gateway.demo]
+  rules:
+    - matches: [{path: {type: PathPrefix, value: /abort}}]
+      backendRefs: [{name: echo, port: 3000}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: delay
+  namespace: chaos-demo
+spec:
+  parentRefs: [{name: eg, namespace: platform, sectionName: https}]
+  hostnames: [chaos.api-gateway.demo]
+  rules:
+    - matches: [{path: {type: PathPrefix, value: /delay}}]
+      backendRefs: [{name: echo, port: 3000}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: timeout
+  namespace: chaos-demo
+spec:
+  parentRefs: [{name: eg, namespace: platform, sectionName: https}]
+  hostnames: [chaos.api-gateway.demo]
+  rules:
+    - matches: [{path: {type: PathPrefix, value: /timeout}}]
+      backendRefs: [{name: echo, port: 3000}]
+      # The client-facing promise: answer within 1 s, whatever the backend does.
+      timeouts: {request: 1s}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: timeout-fault
+  namespace: chaos-demo
+spec:
+  parentRefs: [{name: eg, namespace: platform, sectionName: https}]
+  hostnames: [chaos.api-gateway.demo]
+  rules:
+    - matches: [{path: {type: PathPrefix, value: /timeout-fault}}]
+      backendRefs: [{name: echo, port: 3000}]
+      timeouts: {request: 1s}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: steady
+  namespace: chaos-demo
+spec:
+  parentRefs: [{name: eg, namespace: platform, sectionName: https}]
+  hostnames: [chaos.api-gateway.demo]
+  rules:
+    - matches: [{path: {type: PathPrefix, value: /steady}}]
+      backendRefs: [{name: echo, port: 3000}]
+---
+# 1. Abort: half of the requests get a 503 straight from Envoy (the TEG guide uses 501).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: abort
+  namespace: chaos-demo
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: abort}]
+  faultInjection:
+    abort:
+      httpStatus: 503
+      percentage: 50
+---
+# 2. Delay: every request waits 2 s before Envoy forwards it.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: delay
+  namespace: chaos-demo
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: delay}]
+  faultInjection:
+    delay:
+      fixedDelay: 2s
+      percentage: 100
+---
+# 3. Injected delay and the route timeout. Routes /timeout and /timeout-fault both
+#    promise an answer within 1 s (timeouts.request). A slow backend is cut short:
+#    /timeout?delay=3s (the echo backend waits 3 s) gets 504 after 1 s. Envoy starts
+#    that timer in the router, after the fault filter, so the 3 s delay injected on
+#    /timeout-fault is NOT cut short (tested: 200 after ~3 s).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: timeout-fault
+  namespace: chaos-demo
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: timeout-fault}]
+  faultInjection:
+    delay:
+      fixedDelay: 3s
+      percentage: 100

@@ -1,0 +1,27 @@
+# The shared platform Gateway plus every opt-in platform feature, in one build:
+#
+#   kubectl apply -k scenarios/00-quickstart
+#
+# platform.yaml alone is the base without features. Each feature is a kustomize
+# Component owned by the scenario that needs it. Always apply this build (not
+# plain platform.yaml): an apply replaces the whole EnvoyProxy/Gateway spec, so
+# a feature that is left out is removed.
+#
+# TEG needs fewer components than open-source Envoy Gateway: the Coraza WAF and the
+# Built On Envoy extensions (composer dynamic module) and the Redis-backed global rate
+# limiter ship with TEG, so scenarios 04, 05 and 17-20 need no platform change.
+#
+# Comment out a component to turn its feature off. Some need a prerequisite
+# first, or the Envoy pods can't start / the Gateway rejects the config:
+#   12  12-mtls/certs.sh (client CA ConfigMap, Envoy's client certificate)
+#   16  16-observability/install-addons.sh (OpenTelemetry Collector the telemetry is sent to)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - platform.yaml
+components:
+  - ../04-waf/platform                       # listener "waf" for the Gateway-level TEG WAF (ExtendedSecurityPolicy)
+  - ../12-mtls/platform                      # mTLS listener + client CA, Envoy client cert to backends
+  - ../14-tcp-udp/platform                   # second Gateway "eg-l4" (own NLB) for TCP/UDP
+  - ../15-http-versions/platform             # HTTP/3 (QUIC) on the shared Gateway
+  - ../16-observability/platform             # metrics, OTLP access logs and traces
